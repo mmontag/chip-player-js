@@ -1,13 +1,73 @@
 import ReactGA from 'react-ga4';
 import debounce from 'lodash/debounce.js';
+import { onINP } from 'web-vitals/attribution';
 
 const GA_ID = process.env.REACT_APP_GOOGLE_ANALYTICS_ID;
+const ROUTE_GROUPS = ['/browse', '/favorites', '/local', '/top'];
+let webVitalsInitialized = false;
+
+function getRouteGroup(pathname = '') {
+  if (pathname === '/' || pathname === '') return 'search';
+  const match = ROUTE_GROUPS.find(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  return match ? match.slice(1) : 'other';
+}
+
+function sanitizeScriptUrl(rawUrl) {
+  if (!rawUrl) return '';
+  const withoutQuery = String(rawUrl).split(/[?#]/)[0];
+  if (typeof window !== 'undefined' && withoutQuery.startsWith(window.location.origin)) {
+    return withoutQuery.slice(window.location.origin.length).slice(0, 100);
+  }
+  return withoutQuery.replace(/^https?:\/\//, '').slice(0, 100);
+}
 
 function isBot() {
   if (typeof navigator === 'undefined') return true;
   if (navigator.webdriver) return true;
   const botRegex = /bot|crawler|spider|crawling|slurp|duckduckbot|baiduspider|yandex|bingbot|googlebot/i;
   return botRegex.test(navigator.userAgent || '');
+}
+
+function reportINP(metric) {
+  const { attribution = {} } = metric;
+  const longestScript = attribution.longestScript;
+  const scriptEntry = longestScript?.entry;
+
+  const rawTarget = attribution.interactionTarget || '';
+  const interactionTarget = rawTarget.length > 100 ? rawTarget.slice(-100) : rawTarget;
+
+  const params = {
+    value: Math.round(metric.value),
+    metric_id: metric.id,
+    metric_rating: metric.rating,
+    navigation_type: metric.navigationType || 'unknown',
+    route_group: getRouteGroup(typeof window !== 'undefined' ? window.location.pathname : ''),
+    interaction_type: attribution.interactionType || 'unknown',
+    interaction_target: interactionTarget,
+    load_state: attribution.loadState || 'unknown',
+    inp_input_delay: Math.round(attribution.inputDelay || 0),
+    inp_processing_ms: Math.round(attribution.processingDuration || 0),
+    inp_presentation_ms: Math.round(attribution.presentationDelay || 0),
+  };
+
+  if (attribution.totalScriptDuration != null) {
+    params.script_total_ms = Math.round(attribution.totalScriptDuration);
+  }
+  if (attribution.totalStyleAndLayoutDuration != null) {
+    params.style_layout_ms = Math.round(attribution.totalStyleAndLayoutDuration);
+  }
+  if (longestScript) {
+    params.longest_script_subpart = longestScript.subpart || '';
+    params.longest_script_ms = Math.round(longestScript.intersectingDuration || 0);
+    if (scriptEntry?.sourceURL) {
+      params.longest_script_url = sanitizeScriptUrl(scriptEntry.sourceURL);
+    }
+    if (scriptEntry?.invoker) {
+      params.longest_script_invoker = String(scriptEntry.invoker).slice(0, 100);
+    }
+  }
+
+  logEvent('INP', params);
 }
 
 export function initGA() {
@@ -22,6 +82,11 @@ export function initGA() {
   ReactGA.initialize(GA_ID, {
     testMode: process.env.NODE_ENV !== 'production',
   });
+
+  if (!webVitalsInitialized) {
+    webVitalsInitialized = true;
+    onINP(reportINP);
+  }
 }
 
 export function logEvent(name, params = {}) {

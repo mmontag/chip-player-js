@@ -60,6 +60,7 @@
     "redaxios": "^0.5.1",
     "resolve": "1.6.0",
     "typescript": "^3.5.2",
+    "web-vitals": "^6.2.3",
     "whatwg-fetch": "2.0.3"
   },
   "devDependencies": {
