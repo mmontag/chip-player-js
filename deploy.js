@@ -152,7 +152,8 @@ const tasks = {
 
       const excludes = [
         'node_modules', '.env', '._*', '.git', '.DS_Store',
-        '*.local', 'users.*', '*.db', '*.db-shm', '*.db-wal'
+        '*.local', 'users.*', '*.db', '*.db-shm', '*.db-wal',
+        '*.bak'
       ].map(e => `--exclude '${e}'`);
 
       runCommand([
