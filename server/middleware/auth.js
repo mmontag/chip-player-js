@@ -28,18 +28,22 @@ function syncUser(decodedToken) {
     // Lazy create: The user is valid in Firebase, but new to SQLite.
     // This can happen when a user signs in for the first time.
     const now = Math.floor(Date.now() / 1000);
-    insertUserStmt.run(decodedToken.uid, decodedToken.email, decodedToken.name, decodedToken.picture, now, now);
-    console.log(`Created new user: ${(decodedToken.uid)} (${decodedToken.name})`);
+    // Profile PII intentionally omitted at rest (authoritative copy lives in Firebase Auth):
+    // insertUserStmt.run(decodedToken.uid, decodedToken.email, decodedToken.name, decodedToken.picture, now, now);
+    // console.log(`Created new user: ${(decodedToken.uid)} (${decodedToken.name})`);
+    insertUserStmt.run(decodedToken.uid, now, now);
+    console.log(`Created new user: ${decodedToken.uid}`);
   } else {
     // Update profile and last login time
     const now = Math.floor(Date.now() / 1000);
-    updateUserProfileStmt.run(
-      decodedToken.email,
-      decodedToken.name,
-      decodedToken.picture,
-      now,
-      decodedToken.uid
-    );
+    // updateUserProfileStmt.run(
+    //   decodedToken.email,
+    //   decodedToken.name,
+    //   decodedToken.picture,
+    //   now,
+    //   decodedToken.uid
+    // );
+    updateUserProfileStmt.run(now, decodedToken.uid);
   }
 }
 

@@ -78,13 +78,23 @@ const dbStatements = {
 
   // Users
   getUserStmt: db.prepare('SELECT * FROM users WHERE id = ?'),
+  // Profile PII (email, display_name, photo_url) omitted for data minimization:
+  // insertUserStmt: db.prepare(`
+  //     INSERT INTO users (id, email, display_name, photo_url, created_at, last_login, settings)
+  //     VALUES (?, ?, ?, ?, ?, ?, '{}')
+  // `),
+  // updateUserProfileStmt: db.prepare(`
+  //     UPDATE users
+  //     SET email = ?, display_name = ?, photo_url = ?, last_login = ?
+  //     WHERE id = ?
+  // `),
   insertUserStmt: db.prepare(`
-      INSERT INTO users (id, email, display_name, photo_url, created_at, last_login, settings)
-      VALUES (?, ?, ?, ?, ?, ?, '{}')
+      INSERT INTO users (id, created_at, last_login, settings)
+      VALUES (?, ?, ?, '{}')
   `),
   updateUserProfileStmt: db.prepare(`
       UPDATE users 
-      SET email = ?, display_name = ?, photo_url = ?, last_login = ? 
+      SET last_login = ? 
       WHERE id = ?
   `),
   insertPlaybackStmt: db.prepare(`
