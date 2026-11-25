@@ -29,6 +29,7 @@ const { resolveDirectoryMetadata, escapeHtml, safeJsonLd } = require('./director
 const { requireAuth, optionalAuth } = require('./middleware/auth.js');
 const { validate } = require('./middleware/validate');
 const { SettingsSchema, FavoriteSchema, PlaybackSchema } = require('./schemas');
+const { anonymizeIp } = require('./utils/anonymize-ip');
 
 const {
   searchStmt,
@@ -65,6 +66,7 @@ const {
   LOCAL_SOUNDFONT_ROOT,
   LOCAL_CLIENT_BUILD_ROOT,
   BROWSE_LOCAL_FILESYSTEM,
+  IP_HASH_SECRET,
   NODE_ENV,
 } = process.env;
 const hostname = '0.0.0.0';
@@ -76,7 +78,7 @@ const indexFilename = 'index.template.html';
 const chipPlayerPng = 'chip-player-1200x640.png';
 const logoPng = 'chip-player-logo.png';
 
-if (!LOCAL_CATALOG_ROOT || !LOCAL_CLIENT_BUILD_ROOT) {
+if (!LOCAL_CATALOG_ROOT || !LOCAL_CLIENT_BUILD_ROOT || !IP_HASH_SECRET) {
   console.error('Missing required environment variables. See .env file for details.');
   process.exit(1);
 }
@@ -507,7 +509,8 @@ router.post('/playback',
 
   try {
     const now = Math.floor(Date.now() / 1000);
-    insertPlaybackStmt.run(req.userId, req.ip, songId, now, durationMs);
+    const hashedIp = anonymizeIp(req.ip, IP_HASH_SECRET);
+    insertPlaybackStmt.run(req.userId, hashedIp, songId, now, durationMs);
     res.json({ success: true });
   } catch (e) {
     console.error('Error logging playback:', e);
