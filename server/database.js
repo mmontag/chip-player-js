@@ -73,7 +73,8 @@ const dbStatements = {
       WHERE m.song_id GLOB ?
   `),
   getTextContentStmt: db.prepare('SELECT content FROM texts WHERE id = ?'),
-  getShuffleStmt: db.prepare("SELECT path FROM music WHERE path LIKE ? ESCAPE '\\' ORDER BY RANDOM() LIMIT ?"),
+  getShuffleAllStmt: db.prepare('SELECT path FROM music ORDER BY RANDOM() LIMIT ?'),
+  getShufflePrefixStmt: db.prepare('SELECT path FROM music WHERE path >= ? AND path < ? ORDER BY RANDOM() LIMIT ?'),
   getTotalStmt: db.prepare('SELECT COUNT(*) as total, COUNT(DISTINCT song_id) as `unique` FROM music'),
 
   // Users

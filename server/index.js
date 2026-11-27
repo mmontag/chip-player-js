@@ -39,7 +39,8 @@ const {
   getSidMetadataByHashStmt,
   getSidMetadataByPathStmt,
   getTextContentStmt,
-  getShuffleStmt,
+  getShuffleAllStmt,
+  getShufflePrefixStmt,
   getTotalStmt,
   getSongByPathStmt,
   getSongByIdStmt,
@@ -286,7 +287,7 @@ router.get('/total', cache1Hour, (req, res) => {
 router.get('/random', (req, res) => {
   const parsedLimit = parseInt(req.query.limit, 10);
   const limit = Math.min(Math.max(isNaN(parsedLimit) ? 1 : parsedLimit, 1), 100);
-  const items = getShuffleStmt.all('/%', limit);
+  const items = getShuffleAllStmt.all(limit);
   res.json({
     items: items,
     total: items.length,
@@ -300,10 +301,10 @@ router.get('/shuffle', (req, res) => {
   const parsedLimit = parseInt(req.query.limit, 10);
   const limit = Math.min(Math.max(isNaN(parsedLimit) ? 100 : parsedLimit, 1), 500);
   const rawPath = Array.isArray(req.query.path) ? req.query.path[0] : (req.query.path || '');
-  let reqPath = rawPath.replace(/\\/g, '/').replace(/^\/+/g, '');
-  if (reqPath !== '') reqPath += '/';
-  const escapedPath = reqPath.replace(/[\\%_]/g, '\\$&');
-  const items = getShuffleStmt.pluck().all(`${escapedPath}%`, limit);
+  const reqPath = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const items = reqPath === ''
+    ? getShuffleAllStmt.pluck().all(limit)
+    : getShufflePrefixStmt.pluck().all(`${reqPath}/`, `${reqPath}0`, limit);
 
   res.json({
     items: items,
