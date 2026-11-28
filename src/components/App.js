@@ -11,7 +11,6 @@ import Dropzone from 'react-dropzone';
 // import ChipCoreWasm from '../chip-core.wasm';    // found in chip-core.js by Webpack
 import {
   API_BASE,
-  CATALOG_PREFIX,
   MAX_VOICES,
   REPLACE_STATE_ON_SEEK,
   SOUNDFONT_MOUNTPOINT,
@@ -72,6 +71,7 @@ const INITIAL_PLAYBACK_STATE = {
   voiceGroups: [],
   infoTexts: [],
   songPath: null,
+  songUrl: null,
   songId: null,
   md5: null,
   paramDefs: [],
@@ -222,6 +222,7 @@ class App extends React.Component {
       // Treat play params as "transient command" and strip them after starting playback.
       // See comment in Browse.js for more about why a sticky play param is not a good idea.
       const playPath = window.__chipConfig?.songPath;
+      const playUrl = window.__chipConfig?.songUrl;
       const subtuneParam = urlParams.get('subtune');
       const subtune = subtuneParam ? parseInt(subtuneParam, 10) : 0;
       const tParam = urlParams.get('t');
@@ -234,10 +235,16 @@ class App extends React.Component {
       // Navigate to song's containing folder. History comes from withRouter().
       const dirname = pathe.dirname(playPath);
       this.fetchDirectory(dirname).then(() => {
-        this.props.history.replace(`${pathJoin('/browse', dirname)}${search}`);
-        const index = this.playContexts[dirname].indexOf(playPath);
+        const browseHref = dirname.replaceAll('%', '%25').replaceAll('#', '%23');
+        this.props.history.replace(`${pathJoin('/browse', browseHref)}${search}`);
+        const dirContext = this.playContexts[dirname] || [];
+        const index = dirContext.findIndex(song => song.path === playPath);
 
-        this.playContext(this.playContexts[dirname], index, subtune);
+        if (index !== -1) {
+          this.playContext(dirContext, index, subtune);
+        } else if (playUrl) {
+          this.playContext([{ path: playPath, href: playUrl }], 0, subtune);
+        }
 
         if (time) {
           setTimeout(() => {
@@ -585,10 +592,10 @@ class App extends React.Component {
       this.sequencer.playContext(shuffle(customContext || this.playContexts['top'] || []));
     } else {
       // This is more like a synthetic recursive shuffle.
-      // Response of this API is an array of *paths*.
+      // Response of this API is an array of { path, href } objects.
       fetch(`${API_BASE}/shuffle?path=${encodeURIComponent(path)}&limit=100`)
         .then(response => response.json())
-        .then(json => json.items) // paths, e.g. "MIDI/Crystal Waters/100% Pure Love.mid"
+        .then(json => json.items)
         .then(items => this.sequencer.playContext(items));
     }
   }
@@ -599,13 +606,13 @@ class App extends React.Component {
     this.sequencer.setShuffle(shuffle);
   }
 
-  handleSongClick(url, context, index) {
+  handleSongClick(song, context, index) {
     return (e) => {
       e.preventDefault();
       if (context) {
         this.playContext(context, index);
-      } else {
-        this.sequencer.playContext([url]);
+      } else if (song) {
+        this.sequencer.playContext([song]);
       }
     }
   }
@@ -631,11 +638,7 @@ class App extends React.Component {
   directoryListingToContext(items) {
     return items
       .filter(item => item.type === 'file')
-      .map(item => item.path); // paths, e.g. "MIDI/Crystal Waters/100% Pure Love.mid"
-  }
-
-  pathToHref(path) {
-    return pathJoin(CATALOG_PREFIX, path.replace('%', '%25').replace('#', '%23'));
+      .map(item => ({ path: item.path, href: item.href }));
   }
 
   fetchDirectory(path) {
@@ -645,17 +648,15 @@ class App extends React.Component {
       .then(items => {
         this.playContexts[path] = this.directoryListingToContext(items);
         items.forEach(item => {
-          // Convert timestamp 1704067200 to ISO date 2024-01-01
-          item.mtime = new Date(item.mtime * 1000).toISOString().split('T')[0];
+          // Convert timestamp 1704067200 to ISO date 2024-01-01; leave blank when null
+          item.mtime = item.mtime ? new Date(item.mtime * 1000).toISOString().split('T')[0] : '';
           item.name = item.path.split('/').pop();
-          // XXX: Escape immediately: the escaped URL is considered canonical.
-          //      The URL must be decoded for display from here on out.
-          // TODO: Replace `href` entirely with `url` field
-          const href = item.path.replace('%', '%25').replace('#', '%23');
-          if (item.type === 'file')
-            item.href = pathJoin(CATALOG_PREFIX, href);
-          else // item.type === 'directory'
+          if (item.type === 'directory') {
+            // XXX: Escape immediately: the escaped URL is considered canonical.
+            //      The URL must be decoded for display from here on out.
+            const href = item.path.replaceAll('%', '%25').replaceAll('#', '%23');
             item.href = pathJoin('/browse', href);
+          }
         });
 
         if (path !== '') { // No '..' at top level browse path.
@@ -694,7 +695,7 @@ class App extends React.Component {
     const localFiles = this.localFilesManager.readAll();
     // Convert timestamp 1704067200 to ISO date 2024-01-01
     localFiles.forEach(item => item.mtime = new Date(item.mtime * 1000).toISOString().split('T')[0]);
-    this.playContexts['local'] = localFiles.map(item => item.path);
+    this.playContexts['local'] = localFiles.map(item => ({ path: item.path }));
     this.setState({ localFiles });
   }
 
@@ -756,7 +757,7 @@ class App extends React.Component {
       const deleted = this.localFilesManager.delete(filePath);
 
       if (deleted && currContextIsLocalFiles) {
-        const index = this.playContexts['local'].indexOf(filePath);
+        const index = this.playContexts['local'].findIndex(song => song.path === filePath);
         if (index === this.sequencer.currIdx) currIndexWasDeleted = true;
         if (index <= this.sequencer.currIdx) {
           this.sequencer.currIdx--;
@@ -963,6 +964,7 @@ class App extends React.Component {
             sequencer={this.sequencer}
             songId={this.state.songId}
             songPath={this.state.songPath}
+            songUrl={this.state.songUrl}
             subtitle={subtitle}
             tempo={this.state.tempo}
             title={title}

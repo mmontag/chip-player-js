@@ -9,7 +9,7 @@ const FavoriteRow = (props) => {
     item, onPlay
   } = props;
   const { href, path, mtime, size } = item;
-  const date = new Date(mtime * 1000).toISOString().split('T')[0];
+  const date = mtime ? new Date(mtime * 1000).toISOString().split('T')[0] : '';
   const name = path.split('/').pop();
 
   return (
@@ -22,7 +22,7 @@ const FavoriteRow = (props) => {
         {date}
       </div>
       <div className="BrowseList-colSize">
-        {bytes(size, { unitSeparator: ' ' })}
+        {size != null && bytes(size, { unitSeparator: ' ' })}
       </div>
     </>
   )

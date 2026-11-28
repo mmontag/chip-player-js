@@ -5,7 +5,7 @@ import autoBindReact from 'auto-bind/react';
 import debounce from 'lodash/debounce';
 
 import { API_BASE } from '../config';
-import { getUrlFromFilepath, pathJoin } from '../util';
+import { pathJoin } from '../util';
 import DirectoryLink from './DirectoryLink';
 import FavoriteButton from './FavoriteButton';
 import VirtualizedList from './VirtualizedList';
@@ -130,12 +130,12 @@ export default class Search extends PureComponent {
                 idx: i,
                 path: path,
                 name: path.substring(path.lastIndexOf('/') + 1),
-                href: getUrlFromFilepath(path),
+                href: item.href,
                 type: 'file',
                 songId: item.song_id,
               };
             });
-          const resultsContext = resultFiles.map(item => item.path);
+          const resultsContext = resultFiles.map(item => ({ path: item.path, href: item.href }));
           // Build the results list with interleaved directory headings.
           const resultsWithHeadings = [];
           let currHeading = null;

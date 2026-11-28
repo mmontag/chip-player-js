@@ -5,7 +5,7 @@ import FavoriteButton from './FavoriteButton';
 import { REPEAT_LABELS, SHUFFLE_LABELS } from '../Sequencer';
 import { UserContext } from './UserProvider';
 import DirectoryLink from './DirectoryLink';
-import { getUrlFromFilepath, pathJoin } from '../util';
+import { pathJoin } from '../util';
 
 function directoryLinkFromFilepath(filepath) {
   if (!filepath) return null;
@@ -32,6 +32,7 @@ function AppFooter(props) {
     shuffle,
     songId,
     songPath,
+    songUrl,
     subtitle,
     title,
     volume,
@@ -53,7 +54,6 @@ function AppFooter(props) {
   } = useContext(UserContext);
 
   const directoryLink = directoryLinkFromFilepath(songPath);
-  const songUrl = getUrlFromFilepath(songPath);
   const subtuneText = `Tune ${currentSongSubtune + 1} of ${currentSongNumSubtunes}`;
   const isTracker = Boolean(songPath && /\.(mod|xm|s3m|it)$/i.test(songPath));
 
@@ -165,6 +165,7 @@ function AppFooter(props) {
               <FavoriteButton item={{
                 path: songPath,
                 songId: songId,
+                href: songUrl,
               }}/>}
             <div className="SongDetails-title">
               {songPath ?
@@ -175,10 +176,12 @@ function AppFooter(props) {
                     {title}{' '}
                     <span className="inline-icon icon-copy"/>
                   </a>
-                  <a href={songUrl}
-                     title="Download song">
-                    <span className="inline-icon icon-download"/>
-                  </a>
+                  {songUrl &&
+                    <a href={songUrl}
+                       title="Download song">
+                      <span className="inline-icon icon-download"/>
+                    </a>
+                  }
                 </>
                 :
                 title

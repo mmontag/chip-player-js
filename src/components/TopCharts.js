@@ -2,8 +2,8 @@ import React, { memo, useCallback, useContext, useEffect, useMemo, useState } fr
 import axios from 'redaxios';
 import FavoriteButton from './FavoriteButton';
 import { UserContext } from './UserProvider';
-import { API_BASE, CATALOG_PREFIX } from '../config';
-import { getWithAuth, pathJoin } from '../util';
+import { API_BASE } from '../config';
+import { getWithAuth } from '../util';
 
 const NUM_MY_TOP_MONTH = 10;
 const NUM_MY_TOP_ALL_TIME = 50;
@@ -211,16 +211,16 @@ function TopCharts(props) {
   // Compute decorated sections and unified context across all visible sections
   const { decoratedSections, topContext } = useMemo(() => {
     let currentIdx = 0;
-    const contextPaths = [];
+    const contextItems = [];
 
     const decorated = sections.map(section => {
       const items = (section.items || []).map((item, localIndex) => {
         const path = item.path;
-        contextPaths.push(path);
+        const href = item.href || null;
+        contextItems.push({ path, href });
         const trackIdx = currentIdx++;
         const rank = localIndex + 1;
         const name = path.split('/').pop();
-        const href = item.path ? pathJoin(CATALOG_PREFIX, encodeURIComponent(item.path)) : null;
         const url = item.songId ? `/?play=${encodeURIComponent(item.songId)}` : href;
 
         return {
@@ -239,7 +239,7 @@ function TopCharts(props) {
       };
     });
 
-    return { decoratedSections: decorated, topContext: contextPaths };
+    return { decoratedSections: decorated, topContext: contextItems };
   }, [sections]);
 
   const handlePlayTrack = useCallback((trackIdx) => (e) => {
@@ -303,7 +303,7 @@ function TopCharts(props) {
               {section.items.map((item, index) => {
                 const isPlaying = currContext === topContext
                   ? currIdx === item.idx
-                  : (currContext && currContext[currIdx] === item.path);
+                  : Boolean(item.path && currContext?.[currIdx]?.path === item.path);
 
                 const classNames = ['BrowseList-row'];
                 if (isPlaying) classNames.push('Song-now-playing');

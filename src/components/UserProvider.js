@@ -3,8 +3,7 @@ import debounce from 'lodash/debounce';
 import { getAuth, onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider } from 'firebase/auth';
 import { initializeApp as firebaseInitializeApp } from 'firebase/app';
 import firebaseConfig from '../config/firebaseConfig';
-import { API_BASE, CATALOG_PREFIX } from '../config';
-import { pathJoin } from '../util';
+import { API_BASE } from '../config';
 import { getWithAuth, postWithAuth } from '../util';
 import { logAddFavorite } from '../analytics';
 
@@ -135,7 +134,7 @@ const UserProvider = ({ children }) => {
         path,
         songId,
         size,
-        href: item.href || pathJoin(CATALOG_PREFIX, encodeURIComponent(path)),
+        href: item.href,
         mtime: Math.floor(Date.now() / 1000),
       };
 
@@ -198,9 +197,9 @@ const UserProvider = ({ children }) => {
     saveSettings(user, newSettings);
   }, [user, saveSettings]);
 
-  // We need to derive a list of paths to use as the play context.
+  // Derive play context entries with both virtual path and resolved audio href.
   const favesContext = useMemo(() => {
-    return faves.map(fave => fave.path);
+    return faves.map(fave => ({ path: fave.path, href: fave.href }));
   }, [faves]);
 
   return (
