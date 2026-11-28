@@ -124,6 +124,7 @@
     "build:sitemap": "node scripts/build-sitemap.js",
     "mirror:modarchive": "node scripts/mirror-modarchive.js",
     "mirror:modland": "node scripts/mirror-modland.js",
+    "import:external": "node scripts/import-external.js",
     "test:seo": "node scripts/test-seo.js",
     "test:player-lifecycle": "node tests/run-player-lifecycle.cjs"
   },
