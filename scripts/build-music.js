@@ -6,6 +6,7 @@ const { Command } = require('commander');
 const chalk = require('chalk');
 const { toArabic } = require('roman-numerals');
 const { FORMATS } = require('../src/config/index');
+const { SOURCES, ensureSourceSchema } = require('../server/sources');
 const { parseMetadata } = require('./metadata-parsers');
 
 
@@ -67,10 +68,10 @@ process.on('SIGINT', () => {
   process.exit(0);
 });
 
-// Get initial count
+// Get initial count (local source only)
 let initialCount = 0;
 try {
-  const row = db.prepare('SELECT COUNT(*) as count FROM music').get();
+  const row = db.prepare('SELECT COUNT(*) as count FROM music WHERE source_id = ?').get(SOURCES.LOCAL);
   initialCount = row ? row.count : 0;
 } catch (e) {
   // Table might not exist yet
@@ -84,6 +85,7 @@ if (options.resetDb) {
     DROP TABLE IF EXISTS images;
     DROP TABLE IF EXISTS texts;
     DROP TABLE IF EXISTS music_fts;
+    DROP TABLE IF EXISTS sources;
     DROP TABLE IF EXISTS hvsc_files;
     DROP TABLE IF EXISTS sid_release_map;
   `);
@@ -136,8 +138,10 @@ db.exec(`
     image_id INTEGER,            -- Resolved image for this file
     text_ids TEXT,               -- JSON array of text IDs
     soundfont TEXT,              -- Relative path to soundfont
-    md5 TEXT,                    -- MD5 hash for tracker modules
+    md5 TEXT,                    -- MD5 hash of file contents
     sort_order INTEGER DEFAULT 0,
+    source_id INTEGER NOT NULL DEFAULT 0,
+    external_id INTEGER,
     FOREIGN KEY(directory_id) REFERENCES directories(id),
     FOREIGN KEY(image_id) REFERENCES images(id)
   );
@@ -171,8 +175,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_music_directory ON music(directory_id);
   CREATE INDEX IF NOT EXISTS idx_music_sort ON music(sort_order);
   CREATE INDEX IF NOT EXISTS idx_music_songid ON music(song_id);
+  CREATE INDEX IF NOT EXISTS idx_music_md5 ON music(md5);
   CREATE INDEX IF NOT EXISTS idx_directories_sort ON directories(sort_order);
 `);
+
+ensureSourceSchema(db);
 
 // Migration: Ensure contributor column exists in existing database
 const existingMusicCols = db.pragma('table_info(music)').map(c => c.name);
@@ -243,9 +250,9 @@ if (options.hvscOnly) {
 const insertMusicStmt = db.prepare(`
     INSERT OR REPLACE INTO music (
       directory_id, filename, path, extension, song_id, title, artist, contributor, game, system, 
-      copyright, file_size, mtime, raw_meta, image_id, text_ids, soundfont, md5, sort_order
+      copyright, file_size, mtime, raw_meta, image_id, text_ids, soundfont, md5, sort_order, source_id, external_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
 const insertDirStmt = db.prepare(`
@@ -263,6 +270,18 @@ const insertDirStmt = db.prepare(`
 const findDirIdStmt = db.prepare('SELECT id FROM directories WHERE path = ?');
 
 const updateDirStatsStmt = db.prepare('UPDATE directories SET count = ?, total_size = ? WHERE id = ?');
+const updateDirSortOrderStmt = db.prepare('UPDATE directories SET sort_order = ? WHERE id = ?');
+const getChildDirsStmt = db.prepare('SELECT id, name FROM directories WHERE parent_id = ?');
+const getChildDirsStatsStmt = db.prepare(`
+    SELECT COALESCE(SUM(count), 0) as count, COALESCE(SUM(total_size), 0) as size
+    FROM directories
+    WHERE parent_id = ?
+`);
+const getDirectFilesStatsStmt = db.prepare(`
+    SELECT COUNT(*) as count, COALESCE(SUM(file_size), 0) as size
+    FROM music
+    WHERE directory_id = ?
+`);
 
 const findImageStmt = db.prepare('SELECT id FROM images WHERE path = ?');
 const insertImageStmt = db.prepare('INSERT INTO images (path) VALUES (?)');
@@ -339,16 +358,16 @@ if (scanRelativeBase && matchingPrefixes.length > 0 && !fs.existsSync(scanTarget
 }
 if (options.dryrun) console.log(chalk.cyan('Dry run mode: Database will not be modified.'));
 
-// Pre-fetch existing files for incremental update and stats
+// Pre-fetch existing local files for incremental update and stats
 const existingFiles = new Map();
 if (!options.resetDb) {
-  if (options.verbose) console.log(chalk.cyan('Loading existing file cache...'));
+  if (options.verbose) console.log(chalk.cyan('Loading existing local file cache...'));
   try {
-    const rows = db.prepare('SELECT path, mtime, sort_order FROM music').all();
+    const rows = db.prepare('SELECT path, mtime, sort_order FROM music WHERE source_id = ?').all(SOURCES.LOCAL);
     for (const row of rows) {
       existingFiles.set(row.path, { mtime: row.mtime, sort_order: row.sort_order });
     }
-    if (options.verbose) console.log(chalk.cyan(`Loaded ${existingFiles.size} existing entries.`));
+    if (options.verbose) console.log(chalk.cyan(`Loaded ${existingFiles.size} existing local entries.`));
   } catch (err) {
     // ignore
   }
@@ -582,7 +601,21 @@ async function processDirectory(fullPath, relativePath, parentId = null, parentS
     relativePath === '' || scanRelativeBase.startsWith(relativePath + path.sep)
   ));
   if (!options.dryrun && currentDirId !== null && !isFilterAncestor) {
-    updateDirStatsStmt.run(recursiveCount, recursiveSize, currentDirId);
+    if (relativePath === '') {
+      // Preserve external top-level directories (e.g. modarchive.org, modland.com) in root stats and sort order.
+      const subStats = getChildDirsStatsStmt.get(currentDirId);
+      const fileStats = getDirectFilesStatsStmt.get(currentDirId);
+      updateDirStatsStmt.run(subStats.count + fileStats.count, subStats.size + fileStats.size, currentDirId);
+
+      const topDirs = getChildDirsStmt.all(currentDirId);
+      topDirs.sort((a, b) => NUMERIC_COLLATOR.compare(a.name, b.name));
+      const reorderTx = db.transaction(() => {
+        topDirs.forEach((d, idx) => updateDirSortOrderStmt.run(idx, d.id));
+      });
+      reorderTx();
+    } else {
+      updateDirStatsStmt.run(recursiveCount, recursiveSize, currentDirId);
+    }
   }
   
   return { count: recursiveCount, size: recursiveSize };
@@ -678,11 +711,8 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
     }
   }
 
-  // 4. MD5 (Tracker only)
-  let md5 = null;
-  if (['it', 's3m', 'xm', 'mod'].includes(extension)) {
-    md5 = crypto.createHash('md5').update(buffer).digest('hex');
-  }
+  // 4. MD5 (all local files, for cross-archive matching/dedup)
+  const md5 = crypto.createHash('md5').update(buffer).digest('hex');
 
   if (options.verbose) {
     console.log(chalk.green(`[ADD] ${relativePath}`));
@@ -703,12 +733,14 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
       meta.copyright || null,
       stat.size,
       stat.mtime.toISOString(),
-      JSON.stringify(meta),
+      null,
       finalImageId,
       JSON.stringify(finalTextIds),
       soundfont,
       md5,
-      sortOrder
+      sortOrder,
+      SOURCES.LOCAL,
+      null
     );
   }
 
@@ -766,10 +798,10 @@ processDirectory(CATALOG_DIR, '')
       if (options.verbose) console.log(chalk.yellow(`Found ${pathsToDelete.length} orphaned entries...`));
       
       if (!options.dryrun) {
-        const deleteStmt = db.prepare('DELETE FROM music WHERE path = ?');
+        const deleteStmt = db.prepare('DELETE FROM music WHERE path = ? AND source_id = ?');
         const deleteTransaction = db.transaction((paths) => {
           for (const p of paths) {
-            deleteStmt.run(p);
+            deleteStmt.run(p, SOURCES.LOCAL);
           }
         });
         deleteTransaction(pathsToDelete);
@@ -798,7 +830,7 @@ processDirectory(CATALOG_DIR, '')
     let finalCount = 0;
     if (!options.dryrun) {
       try {
-        const row = db.prepare('SELECT COUNT(*) as count FROM music').get();
+        const row = db.prepare('SELECT COUNT(*) as count FROM music WHERE source_id = ?').get(SOURCES.LOCAL);
         finalCount = row ? row.count : 0;
       } catch (e) {}
     } else {
