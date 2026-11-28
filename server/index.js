@@ -503,18 +503,13 @@ router.get('/metadata', cache1Hour, (req, res, next) => {
       } catch (e) {}
     }
 
-    // TODO: these should probably be imagePath and soundfontPath, resolved to full URLs on the client.
-    let imageUrl = null;
-    if (meta.source_id === SOURCES.LOCAL && meta.image_path) {
-      const parts = meta.image_path.split('/');
-      imageUrl = parts.map(encodeURIComponent).join('/');
-    }
+    const imageUrl = meta.source_id === SOURCES.LOCAL && meta.image_path
+      ? resolveAudioUrl({ path: meta.image_path, source_id: SOURCES.LOCAL }, localCatalogUrl)
+      : null;
 
-    let soundfont = null;
-    if (meta.source_id === SOURCES.LOCAL && meta.soundfont) {
-      const parts = meta.soundfont.split('/');
-      soundfont = parts.map(encodeURIComponent).join('/');
-    }
+    const soundfont = meta.source_id === SOURCES.LOCAL && meta.soundfont
+      ? resolveAudioUrl({ path: meta.soundfont, source_id: SOURCES.LOCAL }, localCatalogUrl)
+      : null;
 
     res.json({
       songId: meta.song_id,

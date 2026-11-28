@@ -1,6 +1,6 @@
 import EventEmitter from 'events';
 import axios from 'redaxios';
-import { getMetadataUrlForFilepath, getUrlFromFilepath } from '../util';
+import { getMetadataUrlForFilepath } from '../util';
 //
 // Player can be viewed as a state machine with
 // 3 states (playing, paused, stopped) and 5 transitions
@@ -34,6 +34,7 @@ export default class Player extends EventEmitter {
     this.paused = true;
     this.stopped = true;
     this.pendingLoad = null;
+    this.songUrl = null;
     this.catalogMeta = {};
     this.catalogMetaPromise = null;
     this.fileExtensions = [];
@@ -95,6 +96,7 @@ export default class Player extends EventEmitter {
   beginLoad() {
     if (this.pendingLoad) this.pendingLoad.abort();
     this.pendingLoad = new AbortController();
+    this.songUrl = null;
     this.catalogMeta = {};
     this.catalogMetaPromise = null;
     this.resetFade();
@@ -114,9 +116,9 @@ export default class Player extends EventEmitter {
       })
       .then(response => {
         if (loadSignal?.aborted) return {};
-        const { imageUrl: imagePath, infoTexts = [], md5 = null, songId = null, soundfont = null } = response.data || {};
+        const { imageUrl = null, infoTexts = [], md5 = null, songId = null, soundfont = null } = response.data || {};
         this.catalogMeta = {
-          imageUrl: imagePath ? getUrlFromFilepath(imagePath) : null,
+          imageUrl,
           infoTexts,
           md5,
           songId,
@@ -151,6 +153,7 @@ export default class Player extends EventEmitter {
       this.pendingLoad.abort();
       this.pendingLoad = null;
     }
+    this.songUrl = null;
     this.catalogMeta = {};
     this.catalogMetaPromise = null;
     this.stopped = true;

@@ -9,7 +9,6 @@ import { GM_DRUM_KITS, GM_INSTRUMENTS } from '../gm-patch-map';
 import { CHANNEL_COLORS } from '../piano-roll/config';
 import {
   ensureEmscFileWithUrl,
-  getUrlFromFilepath,
   remap01
 } from '../util';
 
@@ -341,15 +340,18 @@ export default class MIDIPlayer extends Player {
     // Load custom Soundfont if present in the metadata response.
     if (this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
       let useMelodicChannel10 = false;
-      const { soundfont: soundfontPath } = await this.fetchCatalogMetadata(filepath, loadSignal);
+      const { soundfont: soundfontUrl } = await this.fetchCatalogMetadata(filepath, loadSignal);
       if (loadSignal.aborted) return;
-      const soundfontUrl = soundfontPath ? getUrlFromFilepath(soundfontPath) : null;
       if (soundfontUrl) {
-        const soundfontBasename = pathe.basename(soundfontPath);
+        let decodedPath = soundfontUrl;
+        try {
+          decodedPath = decodeURIComponent(new URL(soundfontUrl).pathname);
+        } catch {}
+        const soundfontBasename = pathe.basename(decodedPath);
         const sf2Path = `user/${soundfontBasename}`;
         newTransientParams['soundfont'] = sf2Path;
         if (this.getParameter('soundfont') !== sf2Path) {
-          await ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, soundfontUrl);
+          await ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, soundfontUrl, loadSignal);
           if (loadSignal.aborted) return;
           this.updateSoundfontParamDefs();
         }
@@ -362,7 +364,7 @@ export default class MIDIPlayer extends Player {
           'Centre Court Tennis', 'Goemon', 'Bomberman', 'GoldenEye',
           'Perfect Dark', 'Banjo Kazooie', 'Diddy Kong', 'Zelda'
         ];
-        if (melodicDrumSoundfonts.some(sf => soundfontUrl.includes(sf))) {
+        if (melodicDrumSoundfonts.some(sf => decodedPath.includes(sf))) {
           console.debug('MIDI channel 10 melodic mode enabled for %s.', soundfontBasename);
           useMelodicChannel10 = true;
         }
