@@ -2,7 +2,6 @@ import axios from 'redaxios';
 import autoBind from 'auto-bind';
 import EventEmitter from 'events';
 import shuffle from 'lodash/shuffle';
-import { getUrlFromFilepath } from './util';
 
 export const REPEAT_OFF = 0;
 export const REPEAT_ALL = 1;
@@ -29,6 +28,7 @@ export default class Sequencer extends EventEmitter {
     this.currIdx = 0;
     this.context = null;
     this.currSongPath = null;
+    this.currSongUrl = null;
     this.shuffle = SHUFFLE_OFF;
     this.shuffleOrder = [];
     this.repeat = REPEAT_OFF;
@@ -52,6 +52,7 @@ export default class Sequencer extends EventEmitter {
     this.currIdx = 0;
     this.context = null;
     this.currSongPath = null;
+    this.currSongUrl = null;
     this.currSongBuffer = null;
     if (this.player) {
       this.player.stop();
@@ -59,6 +60,7 @@ export default class Sequencer extends EventEmitter {
     }
     this.emit('sequencerStateUpdate', {
       songPath: null,
+      songUrl: null,
       songBuffer: null,
       ejected: true,
     });
@@ -70,6 +72,7 @@ export default class Sequencer extends EventEmitter {
 
   handlePlayerSongEnd() {
     this.currSongPath = null;
+    this.currSongUrl = null;
     this.currSongBuffer = null;
     if (this.context) {
       this.nextSong();
@@ -95,6 +98,7 @@ export default class Sequencer extends EventEmitter {
 
     this.emit('sequencerStateUpdate', {
       songPath: this.currSongPath,
+      songUrl: this.currSongUrl,
       songBuffer: this.currSongBuffer,
       ejected: false,
       ...playerState,
@@ -199,14 +203,25 @@ export default class Sequencer extends EventEmitter {
     return this.currSongPath;
   }
 
+  getCurrSongUrl() {
+    return this.currSongUrl;
+  }
+
   getSubtune() {
     return this.player.getSubtune();
   }
 
-  playSong(filepath, subtune = 0) {
+  playSong(song, subtune = 0) {
+    const { path: filepath, href: songUrl = null } = song || {};
+
     this.currSongBuffer = null;
     if (this.player !== null) {
       this.player.stop();
+    }
+
+    if (!filepath) {
+      this.emit('playerError', 'No song path provided.');
+      return;
     }
 
     // Find a player that can play this filetype
@@ -219,18 +234,22 @@ export default class Sequencer extends EventEmitter {
     this.player = player;
     this.player.setLooping(this.repeat === REPEAT_ONE);
     const loadSignal = player.beginLoad();
+    player.songUrl = songUrl;
     player.fetchCatalogMetadata(filepath, loadSignal);
 
     if (filepath.startsWith('local/')) {
       const buffer = this.localFilesManager.read(filepath);
       this.currSongPath = filepath;
+      this.currSongUrl = null;
       this.playSongBuffer(player, filepath, buffer, subtune, loadSignal);
     } else {
-      // Normalize url - paths are assumed to live under CATALOG_PREFIX
-      const url = filepath.startsWith('http') ? filepath : getUrlFromFilepath(filepath);
+      if (!songUrl) {
+        this.handlePlayerError(`Missing audio URL: ${filepath}`);
+        return;
+      }
 
       // Fetch the song file (cancelable request)
-      axios.get(url, {
+      axios.get(songUrl, {
           responseType: 'arrayBuffer',
           // redaxios does not forward signal to fetch.
           fetch: (url, options) => fetch(url, { ...options, signal: loadSignal }),
@@ -238,6 +257,7 @@ export default class Sequencer extends EventEmitter {
         .then(res => {
           if (loadSignal.aborted) return;
           this.currSongPath = filepath;
+          this.currSongUrl = songUrl;
           this.playSongBuffer(player, filepath, res.data, subtune, loadSignal);
         })
         .catch(e => {

@@ -39,13 +39,13 @@ test('catalog metadata enriches player state and ignores superseded or stopped r
 
     pending[1].resolve(new Response(JSON.stringify({
       songId: 42,
-      imageUrl: 'dir/cover.png',
+      imageUrl: 'http://localhost:8080/catalog/dir/cover.png',
       infoTexts: ['Catalog text'],
       md5: 'abc',
     }), { status: 200 }));
     pending[0].resolve(new Response(JSON.stringify({
       songId: 1,
-      imageUrl: 'dir/old.png',
+      imageUrl: 'http://localhost:8080/catalog/dir/old.png',
       infoTexts: ['Old text'],
       md5: 'old',
     }), { status: 200 }));
@@ -53,7 +53,7 @@ test('catalog metadata enriches player state and ignores superseded or stopped r
 
     assert.equal(updates.length, 1);
     assert.deepEqual(updates[0], {
-      metadata: { title: 'Song', imageUrl: 'http://localhost:8080/catalog/dir%2Fcover.png' },
+      metadata: { title: 'Song', imageUrl: 'http://localhost:8080/catalog/dir/cover.png' },
       infoTexts: ['Embedded', 'Catalog text'],
       md5: 'abc',
       songId: 42,
@@ -188,8 +188,8 @@ test('sequencer ignores events and failed loads from superseded players', async 
   const errors = [], updates = [];
   sequencer.on('playerError', error => errors.push(error));
   sequencer.on('sequencerStateUpdate', state => updates.push(state));
-  sequencer.playSong('local/first.old');
-  sequencer.playSong('local/second.new');
+  sequencer.playSong({ path: 'local/first.old' });
+  sequencer.playSong({ path: 'local/second.new' });
   old.emit('playerStateUpdate', { metadata: { title: 'Old' } });
   old.emit('playerError', 'Old error');
   failOld(new Error('Old load failed'));
@@ -215,13 +215,17 @@ test('superseded song requests cannot load after a later selection or ejection',
   const sequencer = new Sequencer([gme, midi], { read: () => new Uint8Array([1]) }, () => ({}));
   const respond = request => request.resolve(new Response(new Uint8Array([1]), { status: 200 }));
   const settle = () => new Promise(resolve => setImmediate(resolve));
+  const songA = { path: 'a.spc', href: 'https://example.com/music/a.spc' };
+  const songB = { path: 'b.mid', href: 'https://example.com/music/b.mid' };
   try {
-    sequencer.playContext(['a.spc']);
-    sequencer.playSong('b.mid');
-    sequencer.playSong('a.spc');
+    sequencer.playContext([songA]);
+    sequencer.playSong(songB);
+    sequencer.playSong(songA);
     assert.equal(requests[0].signal.aborted, true);
     assert.equal(requests[1].signal.aborted, true);
     assert.equal(requests[2].signal.aborted, false);
+    assert.equal(requests[2].url, songA.href);
+    assert.equal(gme.songUrl, songA.href);
     respond(requests[2]);
     await settle();
     // Resolve canceled fetches anyway to cover a response already in flight.
@@ -231,16 +235,18 @@ test('superseded song requests cannot load after a later selection or ejection',
     assert.deepEqual(loads, [{ key: 'gme', path: 'a.spc' }]);
     assert.equal(sequencer.getPlayer(), gme);
     assert.equal(sequencer.getCurrSongPath(), 'a.spc');
+    assert.equal(sequencer.getCurrSongUrl(), songA.href);
 
-    sequencer.playSong('b.mid');
-    sequencer.playSong('local/a.spc');
+    sequencer.playSong(songB);
+    sequencer.playSong({ path: 'local/a.spc' });
     assert.equal(requests[3].signal.aborted, true);
     respond(requests[3]);
     await settle();
     assert.deepEqual(loads, [{ key: 'gme', path: 'a.spc' }, { key: 'gme', path: 'local/a.spc' }]);
     assert.equal(sequencer.getCurrSongPath(), 'local/a.spc');
+    assert.equal(sequencer.getCurrSongUrl(), null);
 
-    sequencer.playContext(['b.mid']);
+    sequencer.playContext([songB]);
     sequencer.nextSong();
     respond(requests[4]);
     await settle();
@@ -249,12 +255,12 @@ test('superseded song requests cannot load after a later selection or ejection',
 
     const errors = [];
     sequencer.on('playerError', error => errors.push(error));
-    sequencer.playSong('b.mid');
-    sequencer.playSong('local/a.spc');
+    sequencer.playSong(songB);
+    sequencer.playSong({ path: 'local/a.spc' });
     requests[5].reject(new Error('stale failure'));
     await settle();
     assert.deepEqual(errors, []);
-    sequencer.playSong('b.mid');
+    sequencer.playSong(songB);
     requests[6].reject(new Error('network failure'));
     await settle();
     assert.deepEqual(errors, ['network failure: b.mid']);
@@ -339,7 +345,7 @@ test('sequencer advances on playerSongEnd and ejects cleanly without redundant h
 
   assert.equal(sequencer.isEjected(), true);
 
-  sequencer.playContext(['local/1.vgm', 'local/2.vgm']);
+  sequencer.playContext([{ path: 'local/1.vgm' }, { path: 'local/2.vgm' }]);
   dummyPlayer.emit('playerStateUpdate', { metadata: { title: 'Song 1' } });
 
   assert.equal(updates.length, 1);
@@ -614,4 +620,78 @@ test('trailing silence scanner triggers early cutoff and compensates gapless sil
   assert.ok(player.silenceSamplesRemaining > 0);
   const remainingSec = player.silenceSamplesRemaining / sampleRate;
   assert.ok(Math.abs(remainingSec - 0.6) < 0.05);
+});
+
+test('resolveRelativeUrl encodes path segments relative to arbitrary songUrl origins', async () => {
+  const { resolveRelativeUrl } = await import('../src/util');
+  assert.equal(
+    resolveRelativeUrl(
+      'https://modland.com/pub/modules/Gameboy%20Advance/Game%20%231/01.minigsf',
+      'game #1.gsflib'
+    ),
+    'https://modland.com/pub/modules/Gameboy%20Advance/Game%20%231/game%20%231.gsflib'
+  );
+  assert.equal(
+    resolveRelativeUrl(
+      'http://localhost:8080/catalog/Sharp%20X68000%20MDX/Game/Track.mdx',
+      'BANK.PDX'
+    ),
+    'http://localhost:8080/catalog/Sharp%20X68000%20MDX/Game/BANK.PDX'
+  );
+  assert.equal(resolveRelativeUrl(null, 'lib.gsflib'), null);
+});
+
+test('MDXPlayer resolves PDX companion files relative to songUrl with case fallback', async () => {
+  const originalFetch = globalThis.fetch;
+  const fetchedUrls = [];
+  const writtenFiles = new Map();
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(url);
+    if (url.endsWith('/voice.pdx')) {
+      return new Response(new Uint8Array([9, 8, 7]), { status: 200 });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  try {
+    const core = {
+      FS: {
+        mkdirTree() {},
+        mount() {},
+        filesystems: { IDBFS: {} },
+        analyzePath: (filename) => ({ exists: writtenFiles.has(filename) }),
+        writeFile: (filename, data) => writtenFiles.set(filename, data),
+        syncfs(_populate, cb) { cb(null); },
+      },
+      HEAPU8: new Uint8Array(512),
+      _malloc: () => 0,
+      _mdx_create_context: () => 1,
+      _mdx_set_rate() {},
+      _mdx_set_dir() {},
+      _mdx_set_speed() {},
+      _mdx_get_title() {},
+      _mdx_get_position_ms: () => 0,
+      _mdx_get_length: () => 10,
+      _mdx_get_tracks: () => 0,
+      _mdx_get_track_mask: () => 0,
+      _mdx_close() {},
+      ccall: (name) => (name === 'mdx_get_pdx_filename' ? 'Voice.PDX' : 0),
+    };
+
+    const player = new MDXPlayer(core, 44100);
+    player.audioNode = { context: { state: 'suspended' } };
+    player.beginLoad();
+    player.songUrl = 'https://modland.com/pub/modules/MDX/Composer/song%20%231.mdx';
+
+    await player.loadData(new Uint8Array([1, 2, 3]), 'modland.com/MDX/Composer/song #1.mdx', {});
+
+    assert.deepEqual(fetchedUrls, [
+      'https://modland.com/pub/modules/MDX/Composer/Voice.PDX',
+      'https://modland.com/pub/modules/MDX/Composer/VOICE.PDX',
+      'https://modland.com/pub/modules/MDX/Composer/voice.pdx',
+    ]);
+    assert.ok(writtenFiles.has('/mdx/modland.com/MDX/Composer/Voice.PDX'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -1,10 +1,8 @@
 let API_BASE = 'https://chiptune.app/api';
-let CATALOG_PREFIX = 'https://gifx.co/music';
 let SOUNDFONT_URL_PATH = 'https://gifx.co/soundfonts';
 
 if (process.env.NODE_ENV === 'development') {
   API_BASE = 'http://localhost:8080/api'; // npm run server - Node.js server on port 8080
-  CATALOG_PREFIX = 'http://localhost:8080/catalog';
   SOUNDFONT_URL_PATH = 'http://localhost:8080/soundfonts';
 }
 
@@ -106,7 +104,6 @@ const SOUNDFONTS = [
 // needs to be a CommonJS module - used in node.js server
 module.exports = {
   API_BASE,
-  CATALOG_PREFIX,
   FORMATS,
   MAX_SAMPLE_RATE,
   MAX_VOICES,

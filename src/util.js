@@ -1,9 +1,7 @@
 import pathe from 'pathe';
 
-import { API_BASE, CATALOG_PREFIX } from './config';
+import { API_BASE } from './config';
 import axios from 'redaxios';
-
-const MULTI_SLASH_REGEX = /\/{2,}/g;
 
 export function updateQueryString(newParams) {
   const searchParams = new URLSearchParams(window.location.search);
@@ -62,16 +60,13 @@ export function pathJoin(...parts) {
     .join(sep);
 }
 
-export function getFilepathFromUrl(url) {
-  if (!url) return null;
-  return url.replace(CATALOG_PREFIX, '/').replace(MULTI_SLASH_REGEX, '/');
-}
-
-export function getUrlFromFilepath(filepath) {
-  if (!filepath) return null;
-  // in case it's already encoded
-  try { filepath = decodeURIComponent(filepath); } catch {}
-  return pathJoin(CATALOG_PREFIX, encodeURIComponent(filepath));
+export function resolveRelativeUrl(baseUrl, relativePath) {
+  if (!baseUrl) return null;
+  const encoded = String(relativePath)
+    .split('/')
+    .map(segment => encodeURIComponent(segment))
+    .join('/');
+  return new URL(encoded, baseUrl).href;
 }
 
 export function getMetadataUrlForFilepath(filepath) {
@@ -80,18 +75,16 @@ export function getMetadataUrlForFilepath(filepath) {
   return `${API_BASE}/metadata?path=${encodeURIComponent(filepath)}`;
 }
 
-export function getMetadataUrlForCatalogUrl(url) {
-  const filepath = getFilepathFromUrl(url);
-  return getMetadataUrlForFilepath(filepath);
-}
-
-export function ensureEmscFileWithUrl(emscRuntime, filename, url) {
+export function ensureEmscFileWithUrl(emscRuntime, filename, url, signal) {
   if (emscRuntime.FS.analyzePath(filename).exists) {
     console.debug(`${filename} exists in Emscripten file system.`);
     return Promise.resolve(filename);
   } else {
+    if (!url) {
+      return Promise.reject(new Error(`Missing URL for ${filename}`));
+    }
     console.log(`Downloading ${filename}...`);
-    return fetch(url)
+    return fetch(url, signal ? { signal } : undefined)
       .then(response => {
         // Because fetch doesn't reject on 404
         if (!response.ok) throw Error(`HTTP ${response.status} while fetching ${filename}`);

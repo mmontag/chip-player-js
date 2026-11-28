@@ -1,6 +1,5 @@
 import Player from "./Player.js";
-import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin } from '../util';
-import { CATALOG_PREFIX } from '../config';
+import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin, resolveRelativeUrl } from '../util';
 import pathe from 'pathe';
 import autoBind from 'auto-bind';
 import chipImage from '../images/chip.png';
@@ -49,12 +48,22 @@ export default class MDXPlayer extends Player {
         );
         if (pdx) {
           const pdxFilename = pathJoin(MOUNTPOINT, dir, pdx);
-          // Force upper case in the URL, as the entire MDX archive is upper case.
-          // MDX files were authored on old case-insensitive filesystems, but
-          // the music server filesystem (and URLs in general) are case-sensitive.
-          const pdxUrl = pathJoin(CATALOG_PREFIX, dir, pdx.toUpperCase());
-          // Write MDX file into Emscripten filesystem.
-          return ensureEmscFileWithUrl(this.core, pdxFilename, pdxUrl);
+          // MDX files were authored on case-insensitive filesystems, while servers
+          // are case-sensitive (local archive uses UPPERCASE, Modland uses mixed/lowercase).
+          const candidates = [...new Set([pdx, pdx.toUpperCase(), pdx.toLowerCase()])];
+          return (async () => {
+            let lastErr;
+            for (const candidate of candidates) {
+              if (loadSignal.aborted) return;
+              const pdxUrl = resolveRelativeUrl(this.songUrl, candidate);
+              try {
+                return await ensureEmscFileWithUrl(this.core, pdxFilename, pdxUrl, loadSignal);
+              } catch (e) {
+                lastErr = e;
+              }
+            }
+            throw lastErr;
+          })();
         }
       })
       .then(() => {
