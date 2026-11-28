@@ -18,6 +18,11 @@ const NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivi
 const MODARCHIVE_ROOT = 'modarchive.org';
 const MODLAND_ROOT = 'modland.com';
 
+// Modland .mus files are C64 Sidplayer / MSX FAC SoundTracker / X68000 MDX (not Doom MUS),
+// and Modland .sid files are Amiga SidMon 1 (not C64 PSID/RSID).
+const MODLAND_EXCLUDED_EXTENSIONS = new Set(['mus', 'sid']);
+const MODLAND_EXCLUDED_FORMATS = new Set(['Video Game Music', 'Ad Lib']);
+
 const MODARCHIVE_SYSTEM_BY_FORMAT = {
   MOD: 'Amiga',
   XM: 'PC',
@@ -275,8 +280,10 @@ function loadModlandTracks(maxCount) {
     list.push(row.name.trim());
   }
 
-  const formatsList = Array.from(VALID_EXTENSIONS);
+  const formatsList = Array.from(VALID_EXTENSIONS).filter((ext) => !MODLAND_EXCLUDED_EXTENSIONS.has(ext));
   const placeholders = formatsList.map(() => '?').join(',');
+  const excludedFormatList = Array.from(MODLAND_EXCLUDED_FORMATS);
+  const excludedPlaceholders = excludedFormatList.map(() => '?').join(',');
   const limitSql = maxCount > 0 ? ` LIMIT ${maxCount}` : '';
 
   const modules = mlDb.prepare(`
@@ -286,11 +293,11 @@ function loadModlandTracks(maxCount) {
     WHERE m.is_companion = 0
       AND m.is_non_audio = 0
       AND LOWER(m.extension) IN (${placeholders})
-      AND f.name != 'Video Game Music'
-      AND f.parent_name != 'Video Game Music'
+      AND f.name NOT IN (${excludedPlaceholders})
+      AND f.parent_name NOT IN (${excludedPlaceholders})
       AND m.md5 IS NOT NULL AND LENGTH(m.md5) = 32
     ORDER BY m.id ASC${limitSql}
-  `).all(...formatsList);
+  `).all(...formatsList, ...excludedFormatList, ...excludedFormatList);
 
   mlDb.close();
 
