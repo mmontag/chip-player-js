@@ -54,6 +54,7 @@ const PREFIX_STRUCTURE_MAP = {
   'High Voltage SID Collection': 'partitioned_artist',
   'The Module Collection': 'partitioned_artist',
   'keygenmusic.org': 'partitioned_artist',
+  'modarchive.org': 'partitioned_artist',
 
   // 4. Platform-Grouped Game Soundtracks
   'VGM Rips': 'platform_game_archive',
@@ -87,6 +88,7 @@ const PREFIX_STRUCTURE_MAP = {
   'Theme MIDI': 'deep_thematic_archive',
   'Ultimate Mod Collection': 'deep_thematic_archive',
   'Modland': 'deep_thematic_archive',
+  'modland.com': 'deep_thematic_archive',
 };
 
 // Alias for backwards compatibility
