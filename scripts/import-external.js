@@ -7,6 +7,11 @@ const { Command } = require('commander');
 const chalk = require('chalk');
 const { FORMATS } = require('../src/config/index');
 const { SOURCES, ensureSourceSchema } = require('../server/sources');
+const {
+  DEFAULT_MODLAND_TAR_PATH,
+  ensureModlandMtimeColumn,
+  hydrateModlandMtimes,
+} = require('./modland-mtime');
 
 const CATALOG_DB_PATH = path.resolve(__dirname, '../server/catalog.db');
 const MODARCHIVE_DB_PATH = path.resolve(__dirname, '../server/modarchive.db');
@@ -21,7 +26,31 @@ const MODLAND_ROOT = 'modland.com';
 // Modland .mus files are C64 Sidplayer / MSX FAC SoundTracker / X68000 MDX (not Doom MUS),
 // and Modland .sid files are Amiga SidMon 1 (not C64 PSID/RSID).
 const MODLAND_EXCLUDED_EXTENSIONS = new Set(['mus', 'sid']);
-const MODLAND_EXCLUDED_FORMATS = new Set(['Video Game Music', 'Ad Lib']);
+const MODLAND_EXCLUDED_FORMATS = new Set([
+  // Existing exclusions
+  'Video Game Music',
+  'Ad Lib',
+
+  // Unsupported alternative .mod formats
+  'Audio Sculpture',
+  'Chiptracker',
+  'Digital Tracker MOD',
+  "His Master's Noise",
+  'Octalyser',
+  'Pollytracker',
+  'Soundtracker',
+  'Soundtracker 2.6',
+  'Startrekker AM',
+  'Startrekker FLT8',
+
+  // Duplicated console / synth archives already covered by local catalog
+  'Gameboy Sound Format',
+  'Gameboy Sound System',
+  'Nintendo Sound Format',
+  'Nintendo SPC',
+  'Ultra64 Sound Format',
+  'V2',
+]);
 
 const MODARCHIVE_SYSTEM_BY_FORMAT = {
   MOD: 'Amiga',
@@ -30,26 +59,41 @@ const MODARCHIVE_SYSTEM_BY_FORMAT = {
   S3M: 'PC',
 };
 
-const program = new Command();
+function parseCliArgs(argv) {
+  const program = new Command();
 
-program
-  .name('import-external')
-  .description('Ingest mirrored external archives (ModArchive, Modland) into server/catalog.db.')
-  .requiredOption('-s, --source <source>', 'Source to import: modarchive, modland, or all')
-  .option('-l, --limit <number>', 'Max tracks to import per source (0 = unlimited)', '0')
-  .option('-d, --dryrun', 'Compute stats without modifying catalog.db', false)
-  .option('-v, --verbose', 'Verbose output', false)
-  .option('--prune-raw-meta', 'Clear unused raw_meta column across catalog.db during import', false)
-  .option('--vacuum', 'Run VACUUM after import to reclaim disk space', false)
-  .parse(process.argv);
+  program
+    .name('import-external')
+    .description('Ingest mirrored external archives (ModArchive, Modland) into server/catalog.db.')
+    .requiredOption('-s, --source <source>', 'Source to import: modarchive, modland, or all')
+    .option('-l, --limit <number>', 'Max tracks to import per source (0 = unlimited)', '0')
+    .option('-d, --dryrun', 'Compute stats without modifying catalog.db or modland.db', false)
+    .option('-v, --verbose', 'Verbose output', false)
+    .option('--prune-raw-meta', 'Clear unused raw_meta column across catalog.db during import', false)
+    .option('--vacuum', 'Run VACUUM after import to reclaim disk space', false)
+    .option('--modland-tar <path>', 'Path to 2014 Modland tar listing for offline mtime backfill', DEFAULT_MODLAND_TAR_PATH)
+    .option('--scrape-mtimes', 'Opt-in: scrape modland.com HTML listings for tracks still missing mtime', false)
+    .option('--scrape-concurrency <number>', 'Concurrent HTTP requests when scraping modland.com mtimes', '3')
+    .option('--scrape-delay <ms>', 'Delay in ms between requests per worker when scraping mtimes', '500')
+    .option('--scrape-limit <number>', 'Max directories to scrape per run (0 = unlimited)', '0')
+    .parse(argv);
 
-const options = program.opts();
-const sourceArg = options.source.toLowerCase();
-const limit = parseInt(options.limit, 10) || 0;
+  const options = program.opts();
+  const sourceArg = options.source.toLowerCase();
+  if (!['modarchive', 'modland', 'all'].includes(sourceArg)) {
+    console.error(chalk.red(`Invalid --source "${options.source}". Expected: modarchive, modland, or all.`));
+    process.exit(1);
+  }
 
-if (!['modarchive', 'modland', 'all'].includes(sourceArg)) {
-  console.error(chalk.red(`Invalid --source "${options.source}". Expected: modarchive, modland, or all.`));
-  process.exit(1);
+  const parsedDelay = parseInt(options.scrapeDelay, 10);
+  return {
+    ...options,
+    sourceArg,
+    limit: parseInt(options.limit, 10) || 0,
+    scrapeConcurrency: Math.max(1, parseInt(options.scrapeConcurrency, 10) || 3),
+    scrapeDelayMs: Number.isNaN(parsedDelay) ? 500 : Math.max(0, parsedDelay),
+    scrapeLimit: Math.max(0, parseInt(options.scrapeLimit, 10) || 0),
+  };
 }
 
 function songIdFromMd5(md5) {
@@ -256,12 +300,17 @@ function loadModArchiveTracks(maxCount) {
   };
 }
 
-function loadModlandTracks(maxCount) {
+async function loadModlandTracks(maxCount, opts = {}) {
   if (!fs.existsSync(MODLAND_DB_PATH)) {
     throw new Error(`Modland mirror not found at ${MODLAND_DB_PATH}`);
   }
 
-  const mlDb = new Database(MODLAND_DB_PATH, { readonly: true });
+  const mlDb = new Database(MODLAND_DB_PATH, { readonly: Boolean(opts.dryrun) });
+  if (!opts.dryrun) {
+    mlDb.pragma('journal_mode = WAL');
+    ensureModlandMtimeColumn(mlDb);
+  }
+  const hasMtimeCol = mlDb.prepare('PRAGMA table_info(modules)').all().some((c) => c.name === 'mtime');
   const t0 = Date.now();
 
   const artistsByModule = new Map();
@@ -285,9 +334,10 @@ function loadModlandTracks(maxCount) {
   const excludedFormatList = Array.from(MODLAND_EXCLUDED_FORMATS);
   const excludedPlaceholders = excludedFormatList.map(() => '?').join(',');
   const limitSql = maxCount > 0 ? ` LIMIT ${maxCount}` : '';
+  const mtimeSelect = hasMtimeCol ? 'm.mtime' : 'NULL AS mtime';
 
-  const modules = mlDb.prepare(`
-    SELECT m.id, m.path, m.filename, m.extension, m.system, m.bytes, m.md5, f.name AS format_name
+  const rawModules = mlDb.prepare(`
+    SELECT m.id, m.path, m.filename, m.extension, m.system, m.bytes, m.md5, ${mtimeSelect}, f.name AS format_name
     FROM modules m
     JOIN formats f ON f.id = m.format_id
     WHERE m.is_companion = 0
@@ -299,18 +349,35 @@ function loadModlandTracks(maxCount) {
     ORDER BY m.id ASC${limitSql}
   `).all(...formatsList, ...excludedFormatList, ...excludedFormatList);
 
-  mlDb.close();
-
-  const tracks = [];
+  const playableModules = [];
   let skippedBadExt = 0;
-
-  for (const mod of modules) {
+  for (const mod of rawModules) {
     const ext = path.posix.extname(mod.filename).slice(1).toLowerCase();
     if (!VALID_EXTENSIONS.has(ext)) {
       skippedBadExt++;
       continue;
     }
+    mod.resolvedExt = ext;
+    playableModules.push(mod);
+  }
 
+  const mtimeStats = await hydrateModlandMtimes(mlDb, playableModules, {
+    tarPath: opts.modlandTar,
+    scrapeMtimes: opts.scrapeMtimes,
+    scrapeConcurrency: opts.scrapeConcurrency,
+    scrapeDelayMs: opts.scrapeDelayMs,
+    scrapeLimit: opts.scrapeLimit,
+    dryrun: opts.dryrun,
+    verbose: opts.verbose,
+  });
+
+  if (!opts.dryrun) {
+    mlDb.pragma('wal_checkpoint(TRUNCATE)');
+  }
+  mlDb.close();
+
+  const tracks = [];
+  for (const mod of playableModules) {
     const fullPath = `${MODLAND_ROOT}/${mod.path}`;
     const dirPath = path.posix.dirname(fullPath);
     const artistsList = artistsByModule.get(mod.id) || [];
@@ -320,13 +387,13 @@ function loadModlandTracks(maxCount) {
       dirPath,
       filename: mod.filename,
       path: fullPath,
-      extension: ext,
+      extension: mod.resolvedExt,
       songId: songIdFromMd5(mod.md5),
       title,
       artist: artistsList.length > 0 ? artistsList.join(', ') : null,
       system: mod.system || mod.format_name || MODLAND_ROOT,
       fileSize: mod.bytes || 0,
-      mtime: null,
+      mtime: mod.mtime || null,
       md5: mod.md5.toLowerCase(),
       sourceId: SOURCES.MODLAND,
       externalId: mod.id,
@@ -340,6 +407,7 @@ function loadModlandTracks(maxCount) {
     stats: {
       elapsedMs: Date.now() - t0,
       skippedBadExt,
+      mtimeStats,
     },
   };
 }
@@ -556,7 +624,9 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
   tx();
 }
 
-function main() {
+async function main() {
+  const options = parseCliArgs(process.argv);
+  const { sourceArg, limit } = options;
   const totalStart = Date.now();
   const sourcesToRun = sourceArg === 'all' ? ['modarchive', 'modland'] : [sourceArg];
   const batches = [];
@@ -565,7 +635,7 @@ function main() {
     console.log(chalk.cyan(`\n• Loading ${src} mirror...`));
     const loaded = src === 'modarchive'
       ? loadModArchiveTracks(limit)
-      : loadModlandTracks(limit);
+      : await loadModlandTracks(limit, options);
     const dirs = buildDirectoryTree(loaded.rootName, loaded.tracks);
     const totalBytes = loaded.tracks.reduce((sum, t) => sum + t.fileSize, 0);
 
@@ -578,7 +648,25 @@ function main() {
         `  Artists:      linked=${linkedCount.toLocaleString()}, guessed=${guessedCount.toLocaleString()}, _unknown=${unknownCount.toLocaleString()}, collisions=${collisions.toLocaleString()}, skippedExt=${skippedBadExt}`
       ));
     } else {
+      const ms = loaded.stats.mtimeStats;
+      const populated = ms.total - ms.remainingMissing;
+      const pct = ms.total > 0 ? ((100 * populated) / ms.total).toFixed(2) : '0.00';
+      console.log(chalk.gray(
+        `  mtimes:       ${populated.toLocaleString()}/${ms.total.toLocaleString()} (${pct}%) ` +
+        `[cached=${ms.cachedCount.toLocaleString()}, tarExact=${ms.tarExactCount.toLocaleString()}, ` +
+        `tarMoved=${ms.tarMovedCount.toLocaleString()}, scraped=${ms.scrapedTracks.toLocaleString()}, ` +
+        `missing=${ms.remainingMissing.toLocaleString()} across ${ms.remainingMissingDirs.toLocaleString()} dirs]`
+      ));
       console.log(chalk.gray(`  Skipped ext:  ${loaded.stats.skippedBadExt}`));
+      if (ms.remainingMissing > 0 && !options.scrapeMtimes) {
+        console.log(chalk.gray(
+          `  Tip:          run with --scrape-mtimes to fetch remaining ${ms.remainingMissingDirs.toLocaleString()} dirs from modland.com`
+        ));
+      }
+      if (ms.interrupted) {
+        console.log(chalk.yellow('\nScrape interrupted; scraped mtimes were saved to modland.db. Skipping catalog.db write.'));
+        return;
+      }
     }
 
     batches.push({ ...loaded, dirs });
@@ -634,4 +722,15 @@ function main() {
   console.log(chalk.gray('───────────────────────────────────────────────────'));
 }
 
-main();
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(chalk.red(err.stack || err.message));
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  MODLAND_EXCLUDED_EXTENSIONS,
+  MODLAND_EXCLUDED_FORMATS,
+  buildDirectoryTree,
+};
