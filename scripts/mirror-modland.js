@@ -6,6 +6,7 @@ const chalk = require('chalk');
 const { Command } = require('commander');
 const Database = require('better-sqlite3');
 const unzipper = require('unzipper');
+const { ensureModlandMtimeColumn } = require('./modland-mtime');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -96,6 +97,7 @@ function initSchema(database) {
       subpath TEXT,
       bytes INTEGER NOT NULL,
       md5 TEXT,
+      mtime TEXT,
       is_companion INTEGER DEFAULT 0,
       is_non_audio INTEGER DEFAULT 0,
       first_seen_at INTEGER NOT NULL,
@@ -135,6 +137,7 @@ function initSchema(database) {
     FROM modules m
     JOIN formats f ON m.format_id = f.id;
   `);
+  ensureModlandMtimeColumn(database);
 }
 
 function prepareStatements(database) {
@@ -175,6 +178,12 @@ function prepareStatements(database) {
         subpath = excluded.subpath,
         bytes = excluded.bytes,
         md5 = COALESCE(excluded.md5, modules.md5),
+        mtime = CASE
+          WHEN modules.bytes != excluded.bytes
+            OR (excluded.md5 IS NOT NULL AND modules.md5 IS NOT NULL AND modules.md5 != excluded.md5)
+          THEN NULL
+          ELSE modules.mtime
+        END,
         is_companion = excluded.is_companion,
         is_non_audio = excluded.is_non_audio,
         last_synced_at = excluded.last_synced_at
