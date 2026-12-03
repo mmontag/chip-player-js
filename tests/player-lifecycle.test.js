@@ -190,12 +190,15 @@ test('sequencer ignores events and failed loads from superseded players', async 
   sequencer.on('sequencerStateUpdate', state => updates.push(state));
   sequencer.playSong({ path: 'local/first.old' });
   sequencer.playSong({ path: 'local/second.new' });
+  const loadingUpdatesCount = updates.length;
   old.emit('playerStateUpdate', { metadata: { title: 'Old' } });
   old.emit('playerError', 'Old error');
   failOld(new Error('Old load failed'));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(errors, []);
-  assert.equal(updates.length, 0);
+  assert.equal(updates.length, loadingUpdatesCount);
+  assert.equal(updates[loadingUpdatesCount - 1].songLoading, true);
+  assert.equal(updates[loadingUpdatesCount - 1].loadingSongPath, 'local/second.new');
   assert.equal(sequencer.currSongPath, 'local/second.new');
 });
 
@@ -348,9 +351,12 @@ test('sequencer advances on playerSongEnd and ejects cleanly without redundant h
   sequencer.playContext([{ path: 'local/1.vgm' }, { path: 'local/2.vgm' }]);
   dummyPlayer.emit('playerStateUpdate', { metadata: { title: 'Song 1' } });
 
-  assert.equal(updates.length, 1);
-  assert.equal(updates[0].ejected, false);
-  assert.equal('hasPlayer' in updates[0], false);
+  assert.equal(updates.length, 2);
+  assert.equal(updates[0].songLoading, true);
+  assert.equal(updates[0].loadingSongPath, 'local/1.vgm');
+  assert.equal(updates[1].songLoading, false);
+  assert.equal(updates[1].ejected, false);
+  assert.equal('hasPlayer' in updates[1], false);
   assert.equal(sequencer.getCurrSongPath(), 'local/1.vgm');
 
   // Calling stop() directly does NOT advance
@@ -691,6 +697,65 @@ test('MDXPlayer resolves PDX companion files relative to songUrl with case fallb
       'https://modland.com/pub/modules/MDX/Composer/voice.pdx',
     ]);
     assert.ok(writtenFiles.has('/mdx/modland.com/MDX/Composer/Voice.PDX'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('sequencer emits immediate songLoading state and clears it on load complete or error', async () => {
+  const { default: Sequencer } = await import('../src/Sequencer');
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = (url, options) => new Promise((resolve, reject) => requests.push({ url, signal: options.signal, resolve, reject }));
+
+  try {
+    const player = Object.assign(new Player({}, 44100), {
+      canPlay: ext => ext === 'mod',
+      fetchCatalogMetadata: async () => ({}),
+      loadData: async () => {
+        player.resume();
+        player.emit('playerStateUpdate', { metadata: { title: 'Loaded Track' }, paused: false });
+      },
+    });
+
+    const sequencer = new Sequencer([player], { read: () => new Uint8Array([1]) }, () => ({}));
+    const updates = [];
+    const errors = [];
+    sequencer.on('sequencerStateUpdate', state => updates.push(state));
+    sequencer.on('playerError', err => errors.push(err));
+
+    const song = { path: 'modland.com/Protracker/4-Mat/ace.mod', href: 'https://modland.com/pub/modules/Protracker/4-Mat/ace.mod' };
+    sequencer.playContext([song]);
+
+    // Immediately emits songLoading without clearing existing metadata
+    assert.equal(updates.length, 1);
+    assert.deepEqual(updates[0], {
+      songLoading: true,
+      loadingSongPath: song.path,
+      paused: true,
+    });
+
+    // Resolve fetch -> player loads and emits playerStateUpdate clearing songLoading
+    requests[0].resolve(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1].songLoading, false);
+    assert.equal(updates[1].loadingSongPath, null);
+    assert.equal(updates[1].songPath, song.path);
+    assert.equal(updates[1].metadata.title, 'Loaded Track');
+
+    // Fetch error clears songLoading
+    const badSong = { path: 'modland.com/Protracker/4-Mat/missing.mod', href: 'https://modland.com/pub/modules/Protracker/4-Mat/missing.mod' };
+    sequencer.playContext([badSong]);
+    assert.equal(updates[updates.length - 1].songLoading, true);
+
+    requests[1].reject(new Error('HTTP 404'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(errors.length, 1);
+    assert.equal(updates[updates.length - 1].songLoading, false);
+    assert.equal(updates[updates.length - 1].loadingSongPath, null);
   } finally {
     globalThis.fetch = originalFetch;
   }

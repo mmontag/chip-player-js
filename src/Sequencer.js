@@ -29,6 +29,8 @@ export default class Sequencer extends EventEmitter {
     this.context = null;
     this.currSongPath = null;
     this.currSongUrl = null;
+    this.songLoading = false;
+    this.loadingSongPath = null;
     this.shuffle = SHUFFLE_OFF;
     this.shuffleOrder = [];
     this.repeat = REPEAT_OFF;
@@ -54,6 +56,8 @@ export default class Sequencer extends EventEmitter {
     this.currSongPath = null;
     this.currSongUrl = null;
     this.currSongBuffer = null;
+    this.songLoading = false;
+    this.loadingSongPath = null;
     if (this.player) {
       this.player.stop();
       this.player = null;
@@ -62,6 +66,8 @@ export default class Sequencer extends EventEmitter {
       songPath: null,
       songUrl: null,
       songBuffer: null,
+      songLoading: false,
+      loadingSongPath: null,
       ejected: true,
     });
   }
@@ -74,14 +80,23 @@ export default class Sequencer extends EventEmitter {
     this.currSongPath = null;
     this.currSongUrl = null;
     this.currSongBuffer = null;
+    this.songLoading = false;
+    this.loadingSongPath = null;
     if (this.context) {
       this.nextSong();
     }
   }
 
   handlePlayerError(e) {
+    this.songLoading = false;
+    this.loadingSongPath = null;
     this.emit('playerError', e);
     if (this.context && this.player) {
+      this.emit('sequencerStateUpdate', {
+        songLoading: false,
+        loadingSongPath: null,
+        paused: true,
+      });
       clearTimeout(this.playerErrorAdvanceTimer);
       this.playerErrorAdvanceTimer = setTimeout(this.nextSong, ERROR_DELAY_MS);
     } else {
@@ -96,10 +111,14 @@ export default class Sequencer extends EventEmitter {
       this.playerErrorAdvanceTimer = null;
     }
 
+    this.songLoading = false;
+    this.loadingSongPath = null;
     this.emit('sequencerStateUpdate', {
       songPath: this.currSongPath,
       songUrl: this.currSongUrl,
       songBuffer: this.currSongBuffer,
+      songLoading: false,
+      loadingSongPath: null,
       ejected: false,
       ...playerState,
     });
@@ -238,6 +257,13 @@ export default class Sequencer extends EventEmitter {
     player.fetchCatalogMetadata(filepath, loadSignal);
 
     if (filepath.startsWith('local/')) {
+      this.songLoading = true;
+      this.loadingSongPath = filepath;
+      this.emit('sequencerStateUpdate', {
+        songLoading: true,
+        loadingSongPath: filepath,
+        paused: true,
+      });
       const buffer = this.localFilesManager.read(filepath);
       this.currSongPath = filepath;
       this.currSongUrl = null;
@@ -247,6 +273,14 @@ export default class Sequencer extends EventEmitter {
         this.handlePlayerError(`Missing audio URL: ${filepath}`);
         return;
       }
+
+      this.songLoading = true;
+      this.loadingSongPath = filepath;
+      this.emit('sequencerStateUpdate', {
+        songLoading: true,
+        loadingSongPath: filepath,
+        paused: true,
+      });
 
       // Fetch the song file (cancelable request)
       axios.get(songUrl, {
