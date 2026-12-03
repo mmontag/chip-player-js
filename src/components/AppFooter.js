@@ -171,11 +171,11 @@ function AppFooter(props) {
         </div>
         {(!ejected || showLoading) &&
           <div className="SongDetails">
-            {!showLoading && faves && songPath &&
+            {faves && activePath &&
               <FavoriteButton item={{
-                path: songPath,
-                songId: songId,
-                href: songUrl,
+                path: activePath,
+                songId: showLoading ? null : songId,
+                href: showLoading ? null : songUrl,
               }}/>}
             <div className="SongDetails-title">
               {showLoading ?
