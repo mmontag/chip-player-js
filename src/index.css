@@ -384,6 +384,12 @@ button.box-button.AppFooter-back { padding: 0 var(--charW1); }
     container-type: size;
 }
 
+@supports not (container-type: size) {
+    .AppFooter-main {
+        contain: layout style paint;
+    }
+}
+
 .AppFooter-settings {
     border-left: 1px solid var(--clickable);
     padding: var(--charH) var(--charW2);
@@ -469,7 +475,7 @@ button.box-button.AppFooter-back { padding: 0 var(--charW1); }
 .BrowseList-colName { overflow: hidden; flex-grow: 1; display: flex; align-items: center; }
 .BrowseList-colName a { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .BrowseList-colDir, .BrowseList-colSize { flex-shrink : 0; margin-left: calc(var(--charW1) * 2); }
-.BrowseList-colCount { flex-shrink : 0; margin-left: var(--charW1); width: calc(var(--charW1) * 5); text-align: right; }
+.BrowseList-colCount { flex-shrink : 0; margin-left: var(--charW1); width: calc(var(--charW1) * 6); text-align: right; }
 .BrowseList-colMtime { text-align: right; text-transform: uppercase; white-space: nowrap; min-width: calc(var(--charW1) * 12); }
 .BrowseList-colSize { text-align: right; text-transform: uppercase; white-space: nowrap; min-width: calc(var(--charW1) * 10); }
 .BrowseList-colRank { width: calc(var(--charW1) * 4); min-width: calc(var(--charW1) * 4); text-align: right; margin-right: var(--charW1); color: var(--neutral2); flex-shrink: 0; font-variant-numeric: tabular-nums; }
@@ -519,6 +525,51 @@ button.box-button.AppFooter-back { padding: 0 var(--charW1); }
     align-items: center;
 }
 .SongDetails-filepath a {color: var(--neutral2);}
+
+.SongDetails-loading {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--charW1);
+    color: var(--neutral3);
+}
+
+.Spinner {
+    display: inline-block;
+    width: var(--charW1);
+    height: var(--charH);
+    line-height: var(--charH);
+    overflow: hidden;
+    vertical-align: bottom;
+    text-align: center;
+    flex-shrink: 0;
+}
+
+.Spinner-frames {
+    display: flex;
+    flex-direction: column;
+}
+
+.Spinner-frames > span {
+    display: block;
+    height: var(--charH);
+    line-height: var(--charH);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .Spinner-frames {
+        animation: dos-spinner 600ms steps(4, end) infinite;
+    }
+}
+
+@keyframes dos-spinner {
+    from { transform: translateY(0); }
+    to   { transform: translateY(-100%); }
+}
+
+.BrowseList-spinner {
+    margin-left: var(--charW1);
+    color: var(--clickable);
+}
 
 .Search-label { display: flex; align-items: center; gap: var(--charW1); }
 .Search-input { width: calc(var(--charW1) * 20); }

@@ -9,6 +9,7 @@ if (process.env.NODE_ENV === 'development') {
 const MAX_SAMPLE_RATE = 48000; // Higher rates are problematic for some players.
 const MAX_VOICES = 64;
 const REPLACE_STATE_ON_SEEK = false;
+const LOADING_DELAY_MS = 100;
 const FORMATS = [
   'ay',
   'gbs',
@@ -105,6 +106,7 @@ const SOUNDFONTS = [
 module.exports = {
   API_BASE,
   FORMATS,
+  LOADING_DELAY_MS,
   MAX_SAMPLE_RATE,
   MAX_VOICES,
   REPLACE_STATE_ON_SEEK,

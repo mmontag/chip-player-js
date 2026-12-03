@@ -72,6 +72,17 @@
     }
     .App-main .App-main-content-area .BrowseList-row.Song-now-playing.BrowseList-row-selected { background: var(--selected); }
 
+    .Spinner {
+        width: 1ch;
+        font-family: Menlo, Consolas, monospace;
+    }
+    .BrowseList-spinner {
+        color: var(--neutral4);
+    }
+    .SongDetails-loading {
+        color: var(--neutral2);
+    }
+
     button { padding: 0; border: none; text-wrap: nowrap; }
 
     .FavoriteButton { color: #0f05; font-family: sans-serif; font-size: 10px; }
