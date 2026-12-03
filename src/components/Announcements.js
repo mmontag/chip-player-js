@@ -16,6 +16,10 @@ export default function Announcements() {
 ╚═════════════════╝
 `}
       </p>
+      <h3>2026-12-03</h3>
+      <p>
+        Added external catalog support, starting with <Link to="/browse/modarchive.org">modarchive.org</Link> — bringing 177,000+ MOD, XM, IT, and S3M tracker modules to the catalog.
+      </p>
       <h3>2026-11-11</h3>
       <p>
         Added <Link to="/browse/Famitracker Forum Archive (NSF)">Famitracker Forum Archives</Link> with 20k new NSF songs.
