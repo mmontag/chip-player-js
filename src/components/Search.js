@@ -8,6 +8,7 @@ import { API_BASE } from '../config';
 import { pathJoin } from '../util';
 import DirectoryLink from './DirectoryLink';
 import FavoriteButton from './FavoriteButton';
+import Spinner from './Spinner';
 import VirtualizedList from './VirtualizedList';
 import { debouncedLogSearch, resetSearchHistory } from '../analytics';
 
@@ -191,7 +192,7 @@ export default class Search extends PureComponent {
   }
 
   renderResultItem(props) {
-    const { item, onPlay } = props;
+    const { item, onPlay, isLoading } = props;
     if (item.type === 'directory') {
       return (
         <DirectoryLink dim to={item.href}>{item.name}</DirectoryLink>
@@ -201,6 +202,7 @@ export default class Search extends PureComponent {
         <>
           <FavoriteButton item={item}/>
           <a onClick={onPlay} href={item.href} tabIndex="-1">{item.name}</a>
+          {isLoading && <Spinner className="BrowseList-spinner"/>}
         </>
       );
     }
@@ -213,6 +215,7 @@ export default class Search extends PureComponent {
       onSongClick,
       currContext,
       currIdx,
+      loadingSongPath,
       scrollContainerRef,
       listRef,
     } = this.props;
@@ -247,6 +250,7 @@ export default class Search extends PureComponent {
         <VirtualizedList
           currContext={currContext}
           currIdx={currIdx}
+          loadingSongPath={loadingSongPath}
           onSongClick={onSongClick}
           itemList={this.state.results}
           songContext={this.state.resultsContext}

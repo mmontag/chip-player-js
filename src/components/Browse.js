@@ -4,6 +4,7 @@ import VirtualizedList from './VirtualizedList';
 import DirectoryLink from './DirectoryLink';
 import bytes from 'bytes';
 import FavoriteButton from './FavoriteButton';
+import Spinner from './Spinner';
 import trimEnd from 'lodash/trimEnd';
 
 
@@ -53,7 +54,7 @@ export default class Browse extends React.PureComponent {
     const prevPageIsParentDir = prevPath === currPath.slice(0, currPath.lastIndexOf('/'));
 
     const BrowseRow = (props) => {
-      const { item, onPlay } = props;
+      const { item, onPlay, isLoading } = props;
       item.isBackLink = item.name === '..' && prevPageIsParentDir;
 
       if (item.type === 'directory') {
@@ -87,6 +88,7 @@ export default class Browse extends React.PureComponent {
                  tabIndex="-1">
                 {item.name}
               </a>
+              {isLoading && <Spinner className="BrowseList-spinner"/>}
             </div>
             <div className="BrowseList-colMtime">
               {item.mtime}
@@ -104,6 +106,7 @@ export default class Browse extends React.PureComponent {
         scrollContainerRef={this.props.scrollContainerRef}
         currContext={this.props.currContext}
         currIdx={this.props.currIdx}
+        loadingSongPath={this.props.loadingSongPath}
         onSongClick={this.props.onSongClick}
         itemList={listing || []}
         songContext={playContext}

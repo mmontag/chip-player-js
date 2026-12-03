@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import axios from 'redaxios';
 import FavoriteButton from './FavoriteButton';
+import Spinner from './Spinner';
 import { UserContext } from './UserProvider';
 import { API_BASE } from '../config';
 import { getWithAuth } from '../util';
@@ -33,6 +34,7 @@ function TopCharts(props) {
   const {
     currContext,
     currIdx,
+    loadingSongPath,
     onSongClick,
     handleShufflePlay,
   } = props;
@@ -304,6 +306,7 @@ function TopCharts(props) {
                 const isPlaying = currContext === topContext
                   ? currIdx === item.idx
                   : Boolean(item.path && currContext?.[currIdx]?.path === item.path);
+                const isLoading = Boolean(loadingSongPath && item.path && item.path === loadingSongPath);
 
                 const classNames = ['BrowseList-row'];
                 if (isPlaying) classNames.push('Song-now-playing');
@@ -326,6 +329,7 @@ function TopCharts(props) {
                       >
                         {item.name}
                       </a>
+                      {isLoading && <Spinner className="BrowseList-spinner"/>}
                     </div>
                     <div
                       className="BrowseList-colPlays"

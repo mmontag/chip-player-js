@@ -1,12 +1,13 @@
 import React, { memo, useCallback, useContext } from 'react';
 import FavoriteButton from './FavoriteButton';
+import Spinner from './Spinner';
 import { UserContext } from './UserProvider';
 import VirtualizedList from './VirtualizedList';
 import bytes from 'bytes';
 
 const FavoriteRow = (props) => {
   const {
-    item, onPlay
+    item, onPlay, isLoading
   } = props;
   const { href, path, mtime, size } = item;
   const date = mtime ? new Date(mtime * 1000).toISOString().split('T')[0] : '';
@@ -17,6 +18,7 @@ const FavoriteRow = (props) => {
       <div className="BrowseList-colName">
         <FavoriteButton item={item}/>
         <a onClick={onPlay} href={href}>{name}</a>
+        {isLoading && <Spinner className="BrowseList-spinner"/>}
       </div>
       <div className="BrowseList-colMtime">
         {date}
@@ -35,6 +37,7 @@ function Favorites(props) {
     scrollContainerRef,
     currContext,
     currIdx,
+    loadingSongPath,
     onSongClick,
     handleShufflePlay,
     listRef,
@@ -75,6 +78,7 @@ function Favorites(props) {
         scrollContainerRef,
         currContext,
         currIdx,
+        loadingSongPath,
         onSongClick,
         listRef,
         itemList: faves,

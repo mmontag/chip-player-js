@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useRef } from 'react';
 import { FORMATS } from '../config';
+import Spinner from './Spinner';
 import bytes from 'bytes';
 
 const formatList = FORMATS.filter(f => f !== 'miniusf' && f !== 'minigsf').map(f => `.${f}`);
@@ -15,6 +16,7 @@ function LocalFiles(props) {
     currContext,
     playContext,
     currIdx,
+    loadingSongPath,
     onSongClick,
     onDelete,
     onAddFiles,
@@ -101,6 +103,7 @@ function LocalFiles(props) {
                 const href = item.path;
                 const title = decodeURIComponent(href.split('/').pop());
                 const isPlaying = currContext === playContext && currIdx === i;
+                const isLoading = Boolean(loadingSongPath && item.path === loadingSongPath);
                 return (
                   <div key={title} className={isPlaying ? 'Song-now-playing BrowseList-row' : 'BrowseList-row'}>
                     <button className='Trash-button' title='Delete' onClick={handleDelete} data-href={href}>
@@ -108,6 +111,7 @@ function LocalFiles(props) {
                     </button>
                     <div className="BrowseList-colName">
                       <a onClick={onSongClick(null, playContext, i)} href={href}>{title}</a>
+                      {isLoading && <Spinner className="BrowseList-spinner"/>}
                     </div>
                     <div className="BrowseList-colMtime">
                       {item.mtime}

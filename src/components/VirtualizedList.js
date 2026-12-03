@@ -13,6 +13,7 @@ function VirtualizedList(props) {
   const {
     currContext,
     currIdx,
+    loadingSongPath,
     onSongClick,
     itemList,
     songContext,
@@ -229,6 +230,7 @@ function VirtualizedList(props) {
                       // const songIndex = item.idx;
                       // const isPlaying = currContext === songContext && currIdx === songIndex;
                       const isPlaying = Boolean(item.path && currContext?.[currIdx]?.path === item.path);
+                      const isLoading = Boolean(loadingSongPath && item.path && item.path === loadingSongPath);
                       const isSelected = index === scrollToRow;
                       const classNames = ['BrowseList-row'];
                       if (isPlaying) classNames.push('Song-now-playing');
@@ -262,6 +264,7 @@ function VirtualizedList(props) {
                         rowRenderer({
                           item,
                           onPlay: onActivateWithIndex,
+                          isLoading,
                         })
                       }</div>;
                     }}
