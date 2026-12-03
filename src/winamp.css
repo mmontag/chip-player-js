@@ -79,9 +79,6 @@
     .BrowseList-spinner {
         color: var(--neutral4);
     }
-    .SongDetails-loading {
-        color: var(--neutral2);
-    }
 
     button { padding: 0; border: none; text-wrap: nowrap; }
 

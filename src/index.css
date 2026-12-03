@@ -530,7 +530,6 @@ button.box-button.AppFooter-back { padding: 0 var(--charW1); }
     display: inline-flex;
     align-items: center;
     gap: var(--charW1);
-    color: var(--neutral3);
 }
 
 .Spinner {
