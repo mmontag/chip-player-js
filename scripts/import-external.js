@@ -23,6 +23,12 @@ const NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivi
 const MODARCHIVE_ROOT = 'modarchive.org';
 const MODLAND_ROOT = 'modland.com';
 
+const ENABLED_SOURCES = new Set(['modarchive']);
+const SOURCE_META = {
+  modarchive: { sourceId: SOURCES.MODARCHIVE, rootName: MODARCHIVE_ROOT },
+  modland: { sourceId: SOURCES.MODLAND, rootName: MODLAND_ROOT },
+};
+
 // Modland .mus files are C64 Sidplayer / MSX FAC SoundTracker / X68000 MDX (not Doom MUS),
 // and Modland .sid files are Amiga SidMon 1 (not C64 PSID/RSID).
 const MODLAND_EXCLUDED_EXTENSIONS = new Set(['mus', 'sid']);
@@ -71,6 +77,8 @@ function parseCliArgs(argv) {
     .option('-v, --verbose', 'Verbose output', false)
     .option('--prune-raw-meta', 'Clear unused raw_meta column across catalog.db during import', false)
     .option('--vacuum', 'Run VACUUM after import to reclaim disk space', false)
+    .option('--remove', 'Remove the specified source from catalog.db instead of importing', false)
+    .option('--allow-disabled', 'Allow importing a currently disabled source (e.g. modland)', false)
     .option('--modland-tar <path>', 'Path to 2014 Modland tar listing for offline mtime backfill', DEFAULT_MODLAND_TAR_PATH)
     .option('--scrape-mtimes', 'Opt-in: scrape modland.com HTML listings for tracks still missing mtime', false)
     .option('--scrape-concurrency <number>', 'Concurrent HTTP requests when scraping modland.com mtimes', '3')
@@ -561,6 +569,13 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
 
       const deletedTracks = deleteMusicBySourceStmt.run(sourceId).changes;
       const deletedDirs = deleteDirsByPrefixStmt.run(rootName, `${rootName}/`, `${rootName}0`).changes;
+      if (tracks.length === 0 && dirs.length === 0) {
+        console.log(chalk.green(
+          `✔ Removed ${deletedTracks.toLocaleString()} tracks and ${deletedDirs.toLocaleString()} directories for ${rootName} in ${((Date.now() - tBatch) / 1000).toFixed(2)}s`
+        ));
+        continue;
+      }
+
       if (verbose && (deletedTracks > 0 || deletedDirs > 0)) {
         console.log(chalk.yellow(`• Replaced ${deletedTracks.toLocaleString()} existing tracks and ${deletedDirs.toLocaleString()} dirs under ${rootName}`));
       }
@@ -628,10 +643,26 @@ async function main() {
   const options = parseCliArgs(process.argv);
   const { sourceArg, limit } = options;
   const totalStart = Date.now();
-  const sourcesToRun = sourceArg === 'all' ? ['modarchive', 'modland'] : [sourceArg];
+  const sourcesToRun = sourceArg === 'all'
+    ? (options.remove ? Object.keys(SOURCE_META) : Array.from(ENABLED_SOURCES))
+    : [sourceArg];
   const batches = [];
 
   for (const src of sourcesToRun) {
+    if (options.remove) {
+      const meta = SOURCE_META[src];
+      console.log(chalk.yellow(`\n• Removing ${src} (${meta.rootName}) from catalog.db...`));
+      batches.push({ ...meta, tracks: [], dirs: [] });
+      continue;
+    }
+
+    if (!ENABLED_SOURCES.has(src) && !options.allowDisabled) {
+      console.log(chalk.yellow(
+        `\n• Source "${src}" is currently disabled. Pass --allow-disabled to import anyway, or --remove to scrub it from catalog.db.`
+      ));
+      continue;
+    }
+
     console.log(chalk.cyan(`\n• Loading ${src} mirror...`));
     const loaded = src === 'modarchive'
       ? loadModArchiveTracks(limit)
@@ -670,6 +701,10 @@ async function main() {
     }
 
     batches.push({ ...loaded, dirs });
+  }
+
+  if (batches.length === 0) {
+    return;
   }
 
   if (options.dryrun) {
