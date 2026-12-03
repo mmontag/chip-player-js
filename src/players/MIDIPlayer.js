@@ -228,6 +228,15 @@ export default class MIDIPlayer extends Player {
     this.updateSoundfontParamDefs();
   }
 
+  checkTrailingSilence(output) {
+    const useWebMIDI = this.params['synthengine'] === MIDI_ENGINE_WEBMIDI;
+
+    if (useWebMIDI) {
+      return false;
+    }
+    return super.checkTrailingSilence(output);
+  }
+  
   processAudioInner(channels) {
     const useWebMIDI = this.params['synthengine'] === MIDI_ENGINE_WEBMIDI;
 
