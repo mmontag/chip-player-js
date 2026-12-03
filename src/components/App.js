@@ -11,6 +11,7 @@ import Dropzone from 'react-dropzone';
 // import ChipCoreWasm from '../chip-core.wasm';    // found in chip-core.js by Webpack
 import {
   API_BASE,
+  LOADING_DELAY_MS,
   MAX_VOICES,
   REPLACE_STATE_ON_SEEK,
   SOUNDFONT_MOUNTPOINT,
@@ -60,6 +61,9 @@ const BASE_URL = process.env.PUBLIC_URL || document.location.origin;
 const INITIAL_PLAYBACK_STATE = {
   paused: true,
   ejected: true,
+  songLoading: false,
+  loadingSongPath: null,
+  showLoading: false,
   metadata: {},
   numSubtunes: 0,
   subtune: 0,
@@ -259,6 +263,11 @@ class App extends React.Component {
     this.setState({ loading: false });
   }
 
+  componentWillUnmount() {
+    clearTimeout(this.loadingTimer);
+    clearTimeout(this.playbackTimer);
+  }
+
   componentDidUpdate(prevProps) {
     const prevSilence = prevProps.userContext?.settings?.silenceDuration;
     const currSilence = this.props.userContext?.settings?.silenceDuration;
@@ -382,6 +391,8 @@ class App extends React.Component {
     console.debug('App.handleSequencerStateUpdate(ejected=%s)', ejected);
 
     if (ejected) {
+      clearTimeout(this.loadingTimer);
+      this.loadingTimer = null;
       clearTimeout(this.playbackTimer);
       this.setState(INITIAL_PLAYBACK_STATE);
       // TODO: Disabled to support scroll restoration.
@@ -396,6 +407,24 @@ class App extends React.Component {
         }
       }
     } else {
+      const nextState = { ...sequencerState };
+
+      if (sequencerState.songLoading === true) {
+        clearTimeout(this.playbackTimer);
+        if (!this.state.showLoading && !this.loadingTimer) {
+          this.loadingTimer = setTimeout(() => {
+            this.loadingTimer = null;
+            if (this.state.songLoading) {
+              this.setState({ showLoading: true });
+            }
+          }, LOADING_DELAY_MS);
+        }
+      } else if (sequencerState.songLoading === false) {
+        clearTimeout(this.loadingTimer);
+        this.loadingTimer = null;
+        nextState.showLoading = false;
+      }
+
       if (sequencerState.songId && sequencerState.songId !== this.state.songId) {
         const { songId } = sequencerState;
         clearTimeout(this.playbackTimer);
@@ -444,7 +473,6 @@ class App extends React.Component {
         }
       }
 
-      const nextState = { ...sequencerState };
       if ('infoTexts' in nextState) {
         nextState.showInfo = this.state.showInfo && nextState.infoTexts.length > 0;
       }
@@ -453,7 +481,7 @@ class App extends React.Component {
   }
 
   togglePause() {
-    if (this.state.ejected || !this.sequencer.getPlayer()) return;
+    if (this.state.ejected || this.state.songLoading || !this.sequencer.getPlayer()) return;
 
     const paused = this.sequencer.getPlayer().togglePause();
     if ('mediaSession' in navigator) {
@@ -846,7 +874,8 @@ class App extends React.Component {
                       handleShufflePlay={this.handleShufflePlay}
                       onSongClick={this.handleSongClick}
                       currContext={currContext}
-                      currIdx={currIdx}/>
+                      currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}/>
                   )}/>
                   <Route path="/favorites" render={() => (
                     <Favorites
@@ -855,6 +884,7 @@ class App extends React.Component {
                       onSongClick={this.handleSongClick}
                       currContext={currContext}
                       currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                       listRef={this.listRef}/>
                   )}/>
                   <Route path="/browse/:browsePath*" render={({ history, match, location }) => {
@@ -864,6 +894,7 @@ class App extends React.Component {
                       this.contentAreaRef.current &&
                       <Browse currContext={currContext}
                               currIdx={currIdx}
+                              loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                               history={history}
                               locationKey={location.key}
                               browsePath={browsePath}
@@ -887,6 +918,7 @@ class App extends React.Component {
                       playContext={this.playContexts['local']}
                       currContext={currContext}
                       currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                       listing={this.state.localFiles}/>
                   )}/>
                   {/* Catch-all route */}
@@ -896,6 +928,7 @@ class App extends React.Component {
                       location={location}
                       currContext={currContext}
                       currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                       onSongClick={this.handleSongClick}
                       scrollContainerRef={this.contentAreaRef}
                       listRef={this.listRef}
@@ -948,6 +981,9 @@ class App extends React.Component {
             currentSongNumSubtunes={this.state.numSubtunes}
             currentSongSubtune={this.state.subtune}
             ejected={this.state.ejected}
+            songLoading={this.state.songLoading}
+            showLoading={this.state.showLoading}
+            loadingSongPath={this.state.loadingSongPath}
             getCurrentSongLink={this.getCurrentSongLink}
             handleCopyLink={this.handleCopyLink}
             handleCycleRepeat={this.handleCycleRepeat}

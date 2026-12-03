@@ -30,6 +30,13 @@ export default class TimeSlider extends React.Component {
     } else if (prevProps.paused === false && this.props.paused === true) {
       clearInterval(this.timer);
     }
+
+    if ((!prevProps.showLoading && this.props.showLoading) || prevProps.songPath !== this.props.songPath) {
+      this.setState({
+        currentSongPositionMs: 0,
+        draggedSongPositionMs: -1,
+      });
+    }
   }
 
   componentWillUnmount() {
@@ -37,6 +44,7 @@ export default class TimeSlider extends React.Component {
   }
 
   getSongPos() {
+    if (!this.props.currentSongDurationMs) return 0;
     return this.state.currentSongPositionMs / this.props.currentSongDurationMs;
   }
 
