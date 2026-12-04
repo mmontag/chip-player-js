@@ -15,6 +15,10 @@ const SOURCE_RECORDS = [
 const MODARCHIVE_DOWNLOAD_BASE = 'https://api.modarchive.org/downloads.php?moduleid=';
 const MODLAND_PUBLIC_BASE = 'https://modland.com/pub/modules/';
 
+function songIdFromMd5(md5) {
+  return Buffer.from(md5, 'hex').toString('base64url').substring(0, 8);
+}
+
 function encodePath(p) {
   return String(p)
     .split('/')
@@ -42,7 +46,12 @@ function ensureSourceSchema(db) {
   if (!columns.has('external_id')) {
     db.exec('ALTER TABLE music ADD COLUMN external_id INTEGER');
   }
+  // Temporary legacy SHA-256 song_id column for old ?play= / /preview links (NULL for external tracks).
+  if (!columns.has('old_song_id')) {
+    db.exec('ALTER TABLE music ADD COLUMN old_song_id TEXT');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_music_source ON music(source_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_music_old_songid ON music(old_song_id) WHERE old_song_id IS NOT NULL');
 }
 
 function resolveAudioUrl(row, localCatalogUrl = '') {
@@ -75,6 +84,7 @@ module.exports = {
   SOURCE_RECORDS,
   MODARCHIVE_DOWNLOAD_BASE,
   MODLAND_PUBLIC_BASE,
+  songIdFromMd5,
   encodePath,
   ensureSourceSchema,
   resolveAudioUrl,

@@ -6,7 +6,7 @@ const Database = require('better-sqlite3');
 const { Command } = require('commander');
 const chalk = require('chalk');
 const { FORMATS } = require('../src/config/index');
-const { SOURCES, ensureSourceSchema } = require('../server/sources');
+const { SOURCES, ensureSourceSchema, songIdFromMd5 } = require('../server/sources');
 const {
   DEFAULT_MODLAND_TAR_PATH,
   ensureModlandMtimeColumn,
@@ -102,10 +102,6 @@ function parseCliArgs(argv) {
     scrapeDelayMs: Number.isNaN(parsedDelay) ? 500 : Math.max(0, parsedDelay),
     scrapeLimit: Math.max(0, parseInt(options.scrapeLimit, 10) || 0),
   };
-}
-
-function songIdFromMd5(md5) {
-  return Buffer.from(md5, 'hex').toString('base64url').substring(0, 8);
 }
 
 function sanitizeSegment(raw) {
