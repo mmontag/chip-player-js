@@ -18,6 +18,7 @@ src/-catalog-tests/
 src/chip-core.js
 server/catalog.json
 server/directories.json
+server/song-id-map.json
 server/ecosystem.config.js
 catalog
 public/music
