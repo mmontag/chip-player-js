@@ -13,10 +13,21 @@ test('unfavoriting removes duplicate paths and keeps other favorites', () => {
     db.prepare('INSERT INTO playlists VALUES (?, ?, ?, ?)').run('user', 'favorites', JSON.stringify([
       { path: 'same.mid' }, { path: 'other.mid' }, { path: 'same.mid' },
     ]), 0);
-    const result = db.prepare(match[1]).run({ userId: 'user', path: 'same.mid', now: 1 });
+    const stmt = db.prepare(match[1]);
+    const result = stmt.run({ userId: 'user', path: 'same.mid', songId: null, now: 1 });
     assert.equal(result.changes, 1);
     assert.deepEqual(JSON.parse(db.prepare('SELECT items FROM playlists').get().items), [{ path: 'other.mid' }]);
-    assert.equal(db.prepare(match[1]).run({ userId: 'missing', path: 'same.mid', now: 2 }).changes, 0);
+    assert.equal(stmt.run({ userId: 'missing', path: 'same.mid', songId: null, now: 2 }).changes, 0);
+
+    db.prepare('UPDATE playlists SET items = ? WHERE user_id = ?').run(JSON.stringify([
+      { path: 'ModArchives/song.xm', songId: 'MD5_AAA1' },
+      { path: 'other.mid', songId: 'MD5_BBB2' },
+    ]), 'user');
+    stmt.run({ userId: 'user', path: 'modarchive.org/A/Artist/song.xm', songId: 'MD5_AAA1', now: 3 });
+    assert.deepEqual(
+      JSON.parse(db.prepare('SELECT items FROM playlists').get().items),
+      [{ path: 'other.mid', songId: 'MD5_BBB2' }]
+    );
   } finally {
     db.close();
   }
