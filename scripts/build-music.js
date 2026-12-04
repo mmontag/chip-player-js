@@ -6,7 +6,7 @@ const { Command } = require('commander');
 const chalk = require('chalk');
 const { toArabic } = require('roman-numerals');
 const { FORMATS } = require('../src/config/index');
-const { SOURCES, ensureSourceSchema } = require('../server/sources');
+const { SOURCES, ensureSourceSchema, songIdFromMd5 } = require('../server/sources');
 const { parseMetadata } = require('./metadata-parsers');
 
 
@@ -125,7 +125,8 @@ db.exec(`
     filename TEXT,
     path TEXT UNIQUE,            -- Full relative path
     extension TEXT,
-    song_id TEXT,                -- Truncated hash
+    song_id TEXT,                -- Truncated MD5 hash
+    old_song_id TEXT,            -- Legacy truncated SHA-256 hash (temporary fallback)
     title TEXT,
     artist TEXT,
     contributor TEXT,            -- Sequencer / Ripper / Transcriber
@@ -249,10 +250,10 @@ if (options.hvscOnly) {
 // Statements
 const insertMusicStmt = db.prepare(`
     INSERT OR REPLACE INTO music (
-      directory_id, filename, path, extension, song_id, title, artist, contributor, game, system, 
+      directory_id, filename, path, extension, song_id, old_song_id, title, artist, contributor, game, system, 
       copyright, file_size, mtime, raw_meta, image_id, text_ids, soundfont, md5, sort_order, source_id, external_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
 const insertDirStmt = db.prepare(`
@@ -648,9 +649,10 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
   
   const buffer = fs.readFileSync(fullPath);
 
-  // Semantic Hash
-  const digest = crypto.createHash('sha256').update(buffer).digest();
-  const songId = digest.toString('base64url').substring(0, 8);
+  // Content Hashes (MD5 for unified song_id; legacy SHA-256 in old_song_id for old links)
+  const md5 = crypto.createHash('md5').update(buffer).digest('hex');
+  const songId = songIdFromMd5(md5);
+  const oldSongId = crypto.createHash('sha256').update(buffer).digest().toString('base64url').substring(0, 8);
   const extension = ext.substring(1);
 
   // Metadata
@@ -711,9 +713,6 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
     }
   }
 
-  // 4. MD5 (all local files, for cross-archive matching/dedup)
-  const md5 = crypto.createHash('md5').update(buffer).digest('hex');
-
   if (options.verbose) {
     console.log(chalk.green(`[ADD] ${relativePath}`));
   }
@@ -725,6 +724,7 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
       relativePath,
       extension,
       songId,
+      oldSongId,
       title,
       meta.artist || null,
       meta.contributor || null,
