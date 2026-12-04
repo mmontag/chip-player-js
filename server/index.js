@@ -46,6 +46,8 @@ const {
   getSongByPathStmt,
   getSongByIdStmt,
   getSongImageByIdStmt,
+  getSongByOldIdStmt,
+  getSongImageByOldIdStmt,
 
   getFavoritesStmt,
   addFavoriteByPathStmt,
@@ -216,7 +218,8 @@ app.get('/preview', cache1Hour, async (req, res) => {
   }
 
   try {
-    const song = getSongImageByIdStmt.get(`${songId}*`);
+    // Temporary legacy SHA-256 fallback (safe to remove after ~1 year)
+    const song = getSongImageByIdStmt.get(`${songId}*`) || getSongImageByOldIdStmt.get(`${songId}*`);
     let imageUrl = null;
 
     if (song && song.source_id === SOURCES.LOCAL) {
@@ -678,9 +681,11 @@ router.post(
     try {
       const now = Math.floor(Date.now() / 1000);
       const songPath = rawSongPath.replace(/^\/+/, '');
+      const song = getSongByPathStmt.get(songPath);
       const result = removeFavoriteByPathStmt.run({
         userId: req.userId,
         path: songPath,
+        songId: song ? song.song_id : null,
         now,
       });
       // Get rows affected
@@ -750,6 +755,17 @@ const clientRoutes = [
   '/local'
 ];
 app.get(clientRoutes, cache1Hour, async (req, res) => {
+  // Temporary legacy SHA-256 -> MD5 song_id redirect (safe to remove after ~1 year)
+  const play = req.query.play;
+  if (typeof play === 'string' && /^[A-Za-z0-9_-]{3,8}$/.test(play) && !getSongByIdStmt.get(`${play}*`)) {
+    const legacySong = getSongByOldIdStmt.get(`${play}*`);
+    if (legacySong) {
+      const redirectUrl = new URL(req.originalUrl, 'https://chiptune.app');
+      redirectUrl.searchParams.set('play', legacySong.song_id);
+      return res.redirect(301, `${redirectUrl.pathname}${redirectUrl.search}`);
+    }
+  }
+
   let html = indexHtmlProd;
 
   if (isDev) {
@@ -848,7 +864,7 @@ function getHtmlInjectionsForRequest(req) {
   if (play) {
     if (/^[A-Za-z0-9_-]{3,8}$/.test(play)) {
       // play param is a song ID
-      song = getSongByIdStmt.get(`${play}%`);
+      song = getSongByIdStmt.get(`${play}*`);
 
       // more HVSC hacks ···
       if (song && song.path.endsWith('.sid')) {

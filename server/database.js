@@ -64,7 +64,7 @@ const dbStatements = {
       SELECT m.song_id, m.path, m.filename, m.source_id, m.external_id, m.title, m.artist, m.contributor, m.game, m.system, m.copyright, i.path as image_path
       FROM music m
                LEFT JOIN images i ON m.image_id = i.id
-      WHERE m.song_id LIKE ?
+      WHERE m.song_id GLOB ?
       ORDER BY i.path DESC, m.source_id ASC
       LIMIT 1
   `),
@@ -73,6 +73,25 @@ const dbStatements = {
       FROM music m
                LEFT JOIN images i ON m.image_id = i.id
       WHERE m.song_id GLOB ?
+      ORDER BY i.path DESC, m.source_id ASC
+      LIMIT 1
+  `),
+  // Temporary legacy SHA-256 fallback lookups (safe to remove after ~1 year)
+  getSongByOldIdStmt: db.prepare(`
+      SELECT m.song_id
+      FROM music m
+               LEFT JOIN images i ON m.image_id = i.id
+      WHERE m.old_song_id GLOB ?
+      ORDER BY i.path DESC, m.source_id ASC
+      LIMIT 1
+  `),
+  getSongImageByOldIdStmt: db.prepare(`
+      SELECT m.path, m.source_id, i.path as image_path
+      FROM music m
+               LEFT JOIN images i ON m.image_id = i.id
+      WHERE m.old_song_id GLOB ?
+      ORDER BY i.path DESC, m.source_id ASC
+      LIMIT 1
   `),
   getTextContentStmt: db.prepare('SELECT content FROM texts WHERE id = ?'),
   getShuffleAllStmt: db.prepare('SELECT path, source_id, external_id, filename FROM music ORDER BY RANDOM() LIMIT ?'),
@@ -142,9 +161,10 @@ const dbStatements = {
   removeFavoriteByPathStmt: db.prepare(`
       UPDATE playlists
       SET items = (
-          SELECT json_group_array(value)
+          SELECT json_group_array(json(value))
           FROM json_each(items)
-          WHERE json_extract(value, '$.path') != @path
+          WHERE json_extract(value, '$.path') IS NOT @path
+            AND (@songId IS NULL OR json_extract(value, '$.songId') IS NOT @songId)
       ),
       modified_at = @now
       WHERE user_id = @userId AND type = 'favorites'

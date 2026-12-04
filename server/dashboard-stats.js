@@ -8,7 +8,7 @@ process.env.TZ = process.env.TZ || TIMEZONE;
 
 // Version of dashboard aggregation & caching schema.
 // Incrementing this invalidates stale cached metrics and recalculates fresh records.
-const DASHBOARD_VERSION = 3;
+const DASHBOARD_VERSION = 4;
 
 // Dedicated SQLite database file for dashboard cache.
 // Kept separate from users.db and excluded from backup.js.
