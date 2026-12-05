@@ -229,7 +229,7 @@ export default class MIDIPlayer extends Player {
   }
 
   processAudioInner(channels) {
-    const useWebMIDI = this.params['synthengine'] === MIDI_ENGINE_WEBMIDI;
+    const useWebMIDI = this.midiFilePlayer.useWebMIDI;
 
     // No early return or zero-fill during pause.
     // Notes are allowed to ring out, and the MIDI synth behaves more like external hardware.
@@ -256,6 +256,14 @@ export default class MIDIPlayer extends Player {
         return;
       }
     }
+  }
+
+  checkTrailingSilence(output) {
+    if (this.midiFilePlayer.useWebMIDI) {
+      this.trailingSilenceSamples = 0;
+      return false;
+    }
+    return super.checkTrailingSilence(output);
   }
 
   metadataFromFilepath(filepath) {
@@ -537,7 +545,8 @@ export default class MIDIPlayer extends Player {
   }
 
   togglePause() {
-    return this.midiFilePlayer.togglePause();
+    this.paused = this.midiFilePlayer.togglePause();
+    return this.paused;
   }
 
   getDurationMs() {
@@ -549,6 +558,8 @@ export default class MIDIPlayer extends Player {
   }
 
   seekMs(ms) {
+    this.silenceSamplesRemaining = 0;
+    this.trailingSilenceSamples = 0;
     return this.midiFilePlayer.setPosition(ms);
   }
 
@@ -686,6 +697,7 @@ export default class MIDIPlayer extends Player {
       case 'synthengine':
         value = parseInt(value, 10);
         this.midiFilePlayer.panic();
+        this.trailingSilenceSamples = 0;
         if (value === MIDI_ENGINE_WEBMIDI) {
           this.midiFilePlayer.setUseWebMIDI(true);
         } else {
