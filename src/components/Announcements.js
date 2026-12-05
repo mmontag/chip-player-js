@@ -101,7 +101,7 @@ export default function Announcements() {
         Hosting has been migrated from Github Pages to a real server.
         Catalog metadata migrated to SQLite. Enables OpenGraph previews for shared links (<span
         className="inline-icon icon-copy"></span>) such as <a
-        href="https://chiptune.app/?play=FxRGEmqx">https://chiptune.app/?play=FxRGEmqx</a>.
+        href="https://chiptune.app/?play=m92YDS9V">https://chiptune.app/?play=m92YDS9V</a>.
       </p>
       <h3>2025-12-13</h3>
       <p>
