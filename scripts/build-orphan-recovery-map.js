@@ -6,7 +6,9 @@ const crypto = require('crypto');
 const Database = require('better-sqlite3');
 const { Command } = require('commander');
 const chalk = require('chalk');
-const { SOURCES } = require('../server/sources');
+const { SOURCES } = require(
+  fs.existsSync(path.resolve(__dirname, '../server/sources.js')) ? '../server/sources' : '../sources'
+);
 
 const DEFAULT_CATALOG_DB = path.resolve(__dirname, '../server/catalog.db');
 const DEFAULT_CATALOG_DIR = path.resolve(__dirname, '../catalog');
