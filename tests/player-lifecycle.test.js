@@ -760,3 +760,201 @@ test('sequencer emits immediate songLoading state and clears it on load complete
     globalThis.fetch = originalFetch;
   }
 });
+
+function createMockMidiCore() {
+  return {
+    FS: {
+      mkdir() {},
+      mount() {},
+      filesystems: { IDBFS: {} },
+      analyzePath: () => ({ exists: false }),
+    },
+    _malloc: () => 0,
+    _tp_init() {},
+    _tp_note_on() {},
+    _tp_note_off() {},
+    _tp_pitch_bend() {},
+    _tp_control_change() {},
+    _tp_program_change() {},
+    _tp_panic() {},
+    _tp_panic_channel() {},
+    _tp_render() {},
+    _tp_reset() {},
+    _tp_set_synth_engine() {},
+    _tp_set_reverb() {},
+    _tp_get_fluid_synth: () => 1,
+    _fluid_synth_set_chorus_on() {},
+    _fluid_synth_set_chorus() {},
+    _tp_set_polyphony() {},
+    _tp_get_polyphony: () => 128,
+    _tp_set_bank() {},
+    _adl_getBanksCount: () => 0,
+    _adl_getBankNames: () => 0,
+    UTF8ToString: () => '',
+    getValue: () => 0,
+  };
+}
+
+test('Web MIDI playback is not cut off early by trailing silence detection and honors full Insert Silence duration', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const sampleRate = 44100;
+  const bufferSize = 256;
+  const player = new MIDIPlayer(createMockMidiCore(), sampleRate, bufferSize);
+  player.setParameter('synthengine', 2); // MIDI_ENGINE_WEBMIDI
+  player.setSilenceDuration(1.0);
+
+  player.midiFilePlayer.events = [
+    { subtype: 9, channel: 0, param1: 60, param2: 100, playTime: 0 },
+    { subtype: 8, channel: 0, param1: 60, param2: 0, playTime: 10000 },
+  ];
+  player.midiFilePlayer.channelMask[0] = true;
+  player.midiFilePlayer.position = 1;
+  player.midiFilePlayer.elapsedTime = 6000; // Inside final 5 seconds
+  player.durationMs = 10000;
+  player.midiFilePlayer.resume();
+  player.resume();
+
+  let songEndFired = 0;
+  player.on('playerSongEnd', () => songEndFired++);
+
+  const output = [new Float32Array(bufferSize), new Float32Array(bufferSize)];
+  const framesPastThreshold = Math.ceil((0.4 * sampleRate) / bufferSize) + 10;
+
+  // Web MIDI writes no PCM to output, so output stays all zeros; playback must NOT end early.
+  for (let i = 0; i < framesPastThreshold; i++) {
+    player.midiFilePlayer.lastProcessPlayTimestamp = performance.now();
+    output[0].fill(0);
+    output[1].fill(0);
+    player.processAudio(output);
+  }
+
+  assert.equal(songEndFired, 0);
+  assert.equal(player.stopped, false);
+  assert.equal(player.trailingSilenceSamples, 0);
+  assert.equal(player.silenceSamplesRemaining, 0);
+
+  // When Web MIDI genuinely finishes, Insert Silence waits the full configured duration.
+  player.midiFilePlayer.position = player.midiFilePlayer.events.length;
+  player.midiFilePlayer.elapsedTime = 10200;
+  player.midiFilePlayer.lastSendTimestamp = performance.now() - 200;
+  player.midiFilePlayer.lastProcessPlayTimestamp = performance.now();
+  player.processAudio(output);
+
+  assert.equal(songEndFired, 0);
+  assert.equal(player.silenceSamplesRemaining, Math.round(1.0 * sampleRate));
+
+  const silenceFrames = Math.ceil(sampleRate / bufferSize);
+  for (let i = 0; i < silenceFrames; i++) {
+    player.processAudio(output);
+  }
+  assert.equal(songEndFired, 1);
+  assert.equal(player.stopped, true);
+});
+
+test('softsynth MIDI trims trailing silence when playing, ignores it when paused, and respects transient synth engine', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const sampleRate = 44100;
+  const bufferSize = 256;
+  const player = new MIDIPlayer(createMockMidiCore(), sampleRate, bufferSize);
+  player.setParameter('synthengine', 0); // SoundFont (libFluidLite)
+
+  player.midiFilePlayer.events = [
+    { subtype: 9, channel: 0, param1: 60, param2: 100, playTime: 0 },
+    { subtype: 8, channel: 0, param1: 60, param2: 0, playTime: 10000 },
+  ];
+  player.midiFilePlayer.channelMask[0] = true;
+  player.midiFilePlayer.position = 1;
+  player.midiFilePlayer.elapsedTime = 6000;
+  player.durationMs = 10000;
+  player.midiFilePlayer.resume();
+  player.resume();
+
+  let songEndFired = 0;
+  player.on('playerSongEnd', () => songEndFired++);
+
+  const output = [new Float32Array(bufferSize), new Float32Array(bufferSize)];
+  const framesNeeded = Math.ceil((0.4 * sampleRate) / bufferSize);
+
+  // Pausing must sync Player.paused and prevent trailing-silence cutoff.
+  assert.equal(player.togglePause(), true);
+  assert.equal(player.paused, true);
+  assert.equal(player.midiFilePlayer.paused, true);
+  for (let i = 0; i < framesNeeded + 5; i++) {
+    output[0].fill(0);
+    output[1].fill(0);
+    player.processAudio(output);
+  }
+  assert.equal(songEndFired, 0);
+  assert.equal(player.stopped, false);
+
+  // Unpause, accumulate partial silence, and verify seekMs resets silence counters.
+  assert.equal(player.togglePause(), false);
+  for (let i = 0; i < Math.floor(framesNeeded / 2); i++) {
+    output[0].fill(0);
+    output[1].fill(0);
+    player.processAudio(output);
+  }
+  assert.ok(player.trailingSilenceSamples > 0);
+  player.seekMs(5500);
+  assert.equal(player.trailingSilenceSamples, 0);
+  assert.equal(player.silenceSamplesRemaining, 0);
+
+  // Switching persisted synthengine to Web MIDI then overriding transiently to OPL3
+  // must reset silence samples and use the transient softsynth engine.
+  player.midiFilePlayer.elapsedTime = 6000;
+  player.processAudio(output);
+  assert.ok(player.trailingSilenceSamples > 0);
+
+  player.setParameter('synthengine', 2); // Persisted Web MIDI
+  assert.equal(player.trailingSilenceSamples, 0);
+  assert.equal(player.midiFilePlayer.useWebMIDI, true);
+
+  player.setTransientParameter('synthengine', 1); // Transient OPL3 (autoengine)
+  assert.equal(player.params.synthengine, 2);
+  assert.equal(player.midiFilePlayer.useWebMIDI, false);
+  player.midiFilePlayer.elapsedTime = 6000;
+  player.midiFilePlayer.position = 1;
+  player.midiFilePlayer.resume();
+
+  for (let i = 0; i < framesNeeded; i++) {
+    output[0].fill(0);
+    output[1].fill(0);
+    player.processAudio(output);
+    if (player.stopped) break;
+  }
+  assert.equal(songEndFired, 1);
+  assert.equal(player.stopped, true);
+});
+
+test('Player.processAudio exits cleanly when processAudioInner enters transition silence', () => {
+  const sampleRate = 44100;
+  const bufferSize = 256;
+  const player = new Player({}, sampleRate, bufferSize);
+  player.hostFade = true;
+  player.setFadeDuration(0);
+  player.durationMs = 1000;
+  player.posMs = 1000;
+  player.setSilenceDuration(1.0);
+  player.stopped = false;
+  player.paused = false;
+  player.getPositionMs = () => player.posMs;
+  player.getDurationMs = () => player.durationMs;
+  player.processAudioInner = (output) => {
+    output[0].fill(0.5);
+    output[1].fill(0.5);
+    player.handleSongEnd();
+  };
+
+  let songEndFired = 0;
+  player.on('playerSongEnd', () => songEndFired++);
+
+  const output = [new Float32Array(bufferSize), new Float32Array(bufferSize)];
+  player.processAudio(output);
+
+  assert.equal(songEndFired, 0);
+  assert.equal(player.stopped, false);
+  assert.equal(player.fading, false);
+  assert.equal(player.silenceSamplesRemaining, Math.round(1.0 * sampleRate));
+  assert.equal(output[0][0], 0);
+  assert.equal(output[1][0], 0);
+});
