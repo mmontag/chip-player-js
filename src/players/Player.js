@@ -467,6 +467,10 @@ export default class Player extends EventEmitter {
     const end = performance.now();
 
     if (this.stopped || this.paused) return;
+    if (this.silenceSamplesRemaining > 0) {
+      for (let ch = 0; ch < output.length; ch++) output[ch].fill(0);
+      return;
+    }
 
     // Apply anti-pop smoothing and attenuation during seek
     if (this.seekTargetMs) {
