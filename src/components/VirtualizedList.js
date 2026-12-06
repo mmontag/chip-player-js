@@ -7,6 +7,12 @@ import { findDOMNode } from 'react-dom';
 import { useHistory } from 'react-router-dom';
 import TypeAheadManager from '../TypeAheadManager';
 
+const rowHeightCache = {};
+
+function getCurrentTheme() {
+  return typeof document !== 'undefined' ? (document.documentElement.dataset.theme || 'msdos') : 'msdos';
+}
+
 export default VirtualizedList;
 
 function VirtualizedList(props) {
@@ -27,7 +33,10 @@ function VirtualizedList(props) {
   const arrowKeyStepperRef = useRef();
   const history = useHistory();
   const [selectedRow, setSelectedRow] = useState(0);
-  const [rowHeight, setRowHeight] = useState(20);
+  const [rowHeight, setRowHeight] = useState(() => {
+    const theme = getCurrentTheme();
+    return rowHeightCache[theme] ?? (theme === 'winamp' ? 17 : 19);
+  });
   const updateHistoryRef = useRef();
   const selectedRowRef = useRef(selectedRow);
   const typeAheadRef = useRef();
@@ -75,10 +84,21 @@ function VirtualizedList(props) {
 
   useEffect(() => {
     if (!scrollContainerRef.current) return;
-    const rowHeight = getComputedStyle(scrollContainerRef.current).getPropertyValue('--rowHeight');
-    if (!rowHeight) return;
-    setRowHeight(parseInt(rowHeight, 10));
-  }, [scrollContainerRef]);
+    const theme = getCurrentTheme();
+    if (rowHeightCache[theme] != null) {
+      if (rowHeightCache[theme] !== rowHeight) {
+        setRowHeight(rowHeightCache[theme]);
+      }
+      return;
+    }
+    const computed = getComputedStyle(scrollContainerRef.current).getPropertyValue('--rowHeight');
+    const parsed = parseInt(computed, 10);
+    if (!parsed) return;
+    rowHeightCache[theme] = parsed;
+    if (parsed !== rowHeight) {
+      setRowHeight(parsed);
+    }
+  }, [scrollContainerRef, rowHeight]);
 
   // Create a new 'update history' function.
   useEffect(() => {
