@@ -186,12 +186,6 @@ function VirtualizedList(props) {
         scrollElement={scrollContainerRef.current}
         onScroll={({ scrollTop }) => {
           listRef.current.scrollToPosition(scrollTop);
-          // Focus problems https://github.com/bvaughn/react-virtualized/issues/776
-          const activeEl = document.activeElement;
-          const isUserInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-          if (!isUserInput) {
-            findDOMNode(listRef.current).focus({ preventScroll: true });
-          }
         }}
       >
         {({ height, registerChild, onChildScroll, scrollTop }) => (
