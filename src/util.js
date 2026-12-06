@@ -98,6 +98,13 @@ export function ensureEmscFileWithUrl(emscRuntime, filename, url, signal) {
   }
 }
 
+export function yieldToMain() {
+  if (typeof window !== 'undefined' && 'scheduler' in window && typeof window.scheduler.yield === 'function') {
+    return window.scheduler.yield();
+  }
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
 export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceWrite = false) {
   if (!forceWrite && emscRuntime.FS.analyzePath(filename).exists) {
     console.debug(`${filename} exists in Emscripten file system.`);
