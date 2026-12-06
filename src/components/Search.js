@@ -2,6 +2,7 @@
 import React, { Fragment, PureComponent } from 'react';
 import axios from 'redaxios';
 import autoBindReact from 'auto-bind/react';
+import isMobile from 'ismobilejs';
 import debounce from 'lodash/debounce';
 
 import { API_BASE } from '../config';
@@ -21,6 +22,7 @@ export default class Search extends PureComponent {
     autoBindReact(this);
 
     this.debouncedDoSearch = debounce(this.doSearch, 150);
+    this.focusRaf = null;
 
     this.textInput = React.createRef();
 
@@ -45,9 +47,16 @@ export default class Search extends PureComponent {
       this.setState({ query: q });
       this.doSearch(q);
     }
+    if (!isMobile.any) {
+      this.focusRaf = requestAnimationFrame(() => {
+        this.focusRaf = null;
+        this.textInput.current?.focus({ preventScroll: true });
+      });
+    }
   }
 
   componentWillUnmount() {
+    cancelAnimationFrame(this.focusRaf);
     debouncedLogSearch.cancel();
   }
 
@@ -230,7 +239,6 @@ export default class Search extends PureComponent {
                    autoComplete="off"
                    autoCorrect="false"
                    autoCapitalize="none"
-                   autoFocus
                    ref={this.textInput}
                    className="Search-input"
                    value={this.state.totalSongs ? this.state.query || '' : ''}
