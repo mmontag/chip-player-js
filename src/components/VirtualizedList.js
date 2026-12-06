@@ -165,11 +165,15 @@ function VirtualizedList(props) {
     setSelectedRow(row);
     // Ensure list is focused after a top-level (Browse, Favorites, etc) navigation.
     if (listRef.current) findDOMNode(listRef.current).focus({ preventScroll: true });
+    // Skip redundant scrollTo(0, 0) when already at top.
+    const container = scrollContainerRef.current;
+    if (!container || (scrollTop === 0 && container.scrollTop === 0)) return;
     // TODO: pass scroll position and selected row from parent, along with itemList.
     // This can't be sync because 'setSelectedRow' is async.
-    setTimeout(() => {
-      scrollContainerRef.current.scrollTo(0, scrollTop);
+    const timer = setTimeout(() => {
+      scrollContainerRef.current?.scrollTo(0, scrollTop);
     }, 0);
+    return () => clearTimeout(timer);
     // We only want to run this scroll-restoration effect when location pathname changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history.location.pathname]);
