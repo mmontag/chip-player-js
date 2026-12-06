@@ -94,19 +94,19 @@ test('late SID metadata cannot overwrite a newer song or publish after stop', as
 });
 
 test('stopping an MDX player while filesystem work is pending prevents opening the file', async () => {
-  let finishSync;
+  let syncCalls = 0;
   const calls = [];
   const core = {
     FS: { mkdirTree() {}, mount() {}, filesystems: { IDBFS: {} }, analyzePath: () => ({ exists: false }),
-      writeFile() {}, syncfs(_populate, cb) { finishSync = cb; } },
+      writeFile() {}, syncfs() { syncCalls++; } },
     _malloc: () => 0, _mdx_create_context: () => 1, _mdx_set_rate() {}, _mdx_set_dir() {},
     _mdx_close() {}, ccall: name => { calls.push(name); return 0; },
   };
   const player = new MDXPlayer(core, 44100);
   const loading = player.loadData(new Uint8Array([1]), 'old.mdx', {});
   player.stop();
-  finishSync(null);
   await loading;
+  assert.equal(syncCalls, 0);
   assert.deepEqual(calls, []);
 });
 
@@ -136,18 +136,18 @@ test('muting a MIDI channel silences only the selected output', async () => {
 
 for (const [PlayerClass, shutdown] of [[N64Player, '_n64_shutdown'], [GSFPlayer, '_gsf_shutdown']]) {
   test(`${PlayerClass.name} ignores a superseded filesystem load`, async () => {
-    let finishSync;
+    let syncCalls = 0;
     const calls = [];
     const core = {
       FS: { mkdirTree() {}, mount() {}, filesystems: { IDBFS: {} }, analyzePath: () => ({ exists: false }),
-        writeFile() {}, syncfs(_populate, cb) { finishSync = cb; } },
+        writeFile() {}, syncfs() { syncCalls++; } },
       _malloc: () => 0, [shutdown]() {}, ccall: name => { calls.push(name); return 0; },
     };
     const player = new PlayerClass(core, 44100);
     const loading = player.loadData(new Uint8Array([1]), 'old', {});
     player.stop();
-    finishSync(null);
     await loading;
+    assert.equal(syncCalls, 0);
     assert.deepEqual(calls, []);
   });
 }
