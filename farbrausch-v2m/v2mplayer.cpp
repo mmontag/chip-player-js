@@ -28,15 +28,15 @@ namespace
 {
   void UpdateSampleDelta(uint32_t nexttime, uint32_t time, uint32_t usecs, uint32_t td2, uint32_t *smplrem, uint32_t *smpldelta)
   {
-    // performs 64bit (nexttime-time)*usecs/td2 and a 32.32bit addition to smpldelta:smplrem
-    uint64_t t = ((nexttime - time) * (uint64_t) usecs) / td2; // i.e. usecs=163839879, td2=1280000
-    uint32_t r = *smplrem;
-    *smplrem   += (t >> 32);        // bits 32-63
-    *smpldelta += (t & 0xffffffff); // bits 00-31
-    if (*smplrem < r)
-    {
-      *smpldelta += 1;
-    }
+    // performs 64bit (nexttime-time)*usecs/td2 and a 32.32bit addition to smpldelta:smplrem,
+    // matching original x86 mul/div/add/adc semantics in farbrausch/fr_public.
+    uint64_t prod = (uint64_t)(nexttime - time) * usecs;
+    uint32_t quot = (uint32_t)(prod / td2);
+    uint32_t rem  = (uint32_t)(prod % td2);
+    uint32_t newrem = *smplrem + rem;
+    uint32_t carry  = (newrem < *smplrem) ? 1u : 0u;
+    *smplrem   = newrem;
+    *smpldelta = quot + carry;
   }
 }
 
@@ -46,6 +46,8 @@ bool V2MPlayer::InitBase(const void *a_v2m)
 
     m_base.speed = 1.0;
     m_base.timediv  = readUint(d);
+    if (!m_base.timediv)
+        return sFALSE;
     m_base.timediv2 = 10000 * m_base.timediv;
     m_base.maxtime  = readUint(d + 4);
     m_base.gd_num   = readUint(d + 8);  // Number of global data events
@@ -113,23 +115,47 @@ bool V2MPlayer::InitBase(const void *a_v2m)
 
     uint32_t spsize = readUint(d);
     d += 4;
-    if (!spsize || spsize >= 8192)
-    {
-        for (uint32_t i = 0; i < 256; i++)
-            m_base.speechptrs[i] = " ";
-    } else
+    for (uint32_t i = 0; i < 256; i++)
+        m_base.speechptrs[i] = " ";
+
+    if (spsize >= 4 && spsize < 8192)
     {
         m_base.speechdata = (const char *)d;
         d += spsize;
-        const uint32_t *p32 = (const uint32_t*)m_base.speechdata;
-        uint32_t n = *(p32++);
-        for (uint32_t i = 0; i < n; i++)
+        const uint8_t *sp = (const uint8_t *)m_base.speechdata;
+        uint32_t n = readUint(sp);
+        if (n <= 64 && (4 + 4 * n) <= spsize)
         {
-            m_base.speechptrs[i] = m_base.speechdata + *(p32++);
+            for (uint32_t i = 0; i < n; i++)
+            {
+                uint32_t off = readUint(sp + 4 + 4 * i);
+                if (off < spsize)
+                    m_base.speechptrs[i] = m_base.speechdata + off;
+            }
         }
     }
 
-  return sTRUE;
+    // Integrate tempo events from tick 0 to maxtime for exact song duration in ms
+    {
+        uint32_t last_time = 0;
+        uint32_t raw_usecs = 500000; // default 120 BPM
+        double total_ms = 0.0;
+        for (uint32_t gnr = 0; gnr < m_base.gd_num; gnr++)
+        {
+            uint32_t t = last_time + GETDELTA(m_base.gptr + gnr, m_base.gd_num);
+            if (t >= m_base.maxtime)
+                break;
+            if (t > last_time)
+                total_ms += (double)(t - last_time) * (double)raw_usecs / (1000.0 * (double)m_base.timediv);
+            raw_usecs = readUint(m_base.gptr + 3 * m_base.gd_num + 4 * gnr);
+            last_time = t;
+        }
+        if (m_base.maxtime > last_time)
+            total_ms += (double)(m_base.maxtime - last_time) * (double)raw_usecs / (1000.0 * (double)m_base.timediv);
+        m_base.length_ms = (float)total_ms;
+    }
+
+    return sTRUE;
 }
 
 void V2MPlayer::Reset()
@@ -155,7 +181,7 @@ void V2MPlayer::Reset()
         UPDATENT(sc.pc_nr,sc.pc_nt, sc.pc_ptr, bc.pc_num);
         sc.pb_ptr = bc.pb_ptr;
         sc.pb_nr  = sc.last_pb0 = sc.last_pb1 = 0;
-        UPDATENT(sc.pb_nr,sc.pb_nt, sc.pb_ptr, bc.pc_num);
+        UPDATENT(sc.pb_nr,sc.pb_nt, sc.pb_ptr, bc.pb_num);
         for (int cn = 0; cn < 7; cn++)
         {
             V2MBase::Channel::CC &bcc = bc.ctl[cn];
@@ -261,8 +287,8 @@ void V2MPlayer::Tick()
         if (sc.pb_nr < bc.pb_num && m_state.time == sc.pb_nt)
         {
             PUTSTAT(0xe0|ch)
-            *midibuf ++= (sc.last_pb0 += sc.pb_ptr[3*bc.pc_num]);
-            *midibuf ++= (sc.last_pb1 += sc.pb_ptr[4*bc.pc_num]);
+            *midibuf ++= (sc.last_pb0 += sc.pb_ptr[3*bc.pb_num]);
+            *midibuf ++= (sc.last_pb1 += sc.pb_ptr[4*bc.pb_num]);
             sc.pb_nr++;
             sc.pb_ptr++;
             UPDATENT2(sc.pb_nr,sc.pb_nt,sc.pb_ptr,bc.pb_num);
@@ -315,6 +341,19 @@ void V2MPlayer::Close()
     m_base.valid = 0;
 }
 
+uint32_t V2MPlayer::ScaleDeltaForSpeed(uint32_t song_delta)
+{
+    if (m_base.speed == 1.0)
+    {
+        m_state.speed_rem = 0.0;
+        return song_delta;
+    }
+    double scaled = (double)song_delta / m_base.speed + m_state.speed_rem;
+    uint32_t out_delta = (uint32_t)scaled;
+    m_state.speed_rem = scaled - (double)out_delta;
+    return out_delta;
+}
+
 void V2MPlayer::Play(uint32_t a_time)
 {
     if (!m_base.valid || !m_samplerate)
@@ -324,38 +363,44 @@ void V2MPlayer::Play(uint32_t a_time)
     Reset();
 
     m_base.valid = sFALSE;
-    uint32_t destsmpl, cursmpl = 0;
-    {
-        destsmpl = ((uint64_t)a_time * m_samplerate) / 1000; // m_tpc;
-    }
-
-//    EM_ASM_({ console.log('V2MPlayer::Play a_time: %s destsmpl: %s', $0, $1); }, a_time, destsmpl);
+    uint64_t destsmpl = ((uint64_t)a_time * m_samplerate) / m_tpc;
+    uint64_t cursmpl = 0;
 
     m_state.state = PlayerState::PLAYING;
     m_state.smpl_delta = 0;
     m_state.smpl_rem = 0;
-    m_state.smpl_cur = 0;
+    m_state.song_pos_smpl = 0.0;
+    m_state.speed_rem = 0.0;
+
     while ((cursmpl + m_state.smpl_delta) < destsmpl && m_state.state == PlayerState::PLAYING)
     {
-//      EM_ASM_({ console.log('-- cursmpl: %s m_state.time: %s m_state.nexttime: %s', $0, $1, $2); }, cursmpl, m_state.time, m_state.nexttime);
-
         cursmpl += m_state.smpl_delta;
         Tick();
         if (m_state.state == PlayerState::PLAYING)
         {
-            m_state.smpl_delta = 0;
             UpdateSampleDelta(m_state.nexttime,
                               m_state.time,
                               m_state.usecs,
-                              m_base.timediv2, // * m_base.speed,
+                              m_base.timediv2,
                               &m_state.smpl_rem,
                               &m_state.smpl_delta);
         } else
-            m_state.smpl_delta = -1;
+        {
+            m_state.smpl_delta = (uint32_t)-1;
+        }
     }
-    m_state.smpl_cur = cursmpl;
-    m_state.smpl_delta = m_state.smpl_delta - (destsmpl - cursmpl);
-//    EM_ASM_({ console.log('V2MPlayer::Play m_state.smpl_delta: %s m_state.smpl_cur: %s destsmpl: %s', $0, $1, $2); }, m_state.smpl_delta, m_state.smpl_cur, destsmpl);
+
+    if (m_state.state == PlayerState::PLAYING)
+    {
+        uint32_t rem_song = (uint32_t)((cursmpl + m_state.smpl_delta) - destsmpl);
+        m_state.song_pos_smpl = (double)destsmpl;
+        m_state.smpl_delta = ScaleDeltaForSpeed(rem_song);
+    } else
+    {
+        m_state.song_pos_smpl = (double)cursmpl;
+        m_state.smpl_delta = (uint32_t)-1;
+    }
+
     m_fadeval    = 1.0f;
     m_fadedelta  = 0.0f;
     m_base.valid = sTRUE;
@@ -384,56 +429,57 @@ int V2MPlayer::Render(float *a_buffer, uint32_t a_len, bool a_add)
     if (!a_buffer)
         return 0;
 
+    float *buf_start = a_buffer;
     int samples_rendered = 0;
 
     if (m_base.valid && m_state.state == PlayerState::PLAYING) {
-//        EM_ASM_({ console.log('V2MPlayer::Render (A) a_len', $0, $1); }, a_len, m_state.state);
         uint32_t todo = a_len;
         while (todo) {
             // how many samples to render?
             // whichever is less of smpl_delta or todo
-            int torender = (todo > m_state.smpl_delta) ? m_state.smpl_delta : todo;
+            uint32_t torender = (todo > m_state.smpl_delta) ? m_state.smpl_delta : todo;
             if (torender) {
                 synthRender(m_synth, a_buffer, torender, nullptr, a_add);
                 a_buffer += 2 * torender;
                 todo -= torender;
                 m_state.smpl_delta -= torender;
                 samples_rendered   += torender;
+                if (m_state.state == PlayerState::PLAYING) {
+                    m_state.song_pos_smpl += (double)torender * m_base.speed;
+                }
             }
             // Several consecutive Render calls could complete before entering this branch
             if (!m_state.smpl_delta) {
                 // Events are drained. We caught up to new events, and need to process them.
                 Tick();
-                if (m_state.state == PlayerState::PLAYING)
-                    // after Tick, we have a new nexttime, time usecs,
+                if (m_state.state == PlayerState::PLAYING) {
+                    uint32_t song_delta = 0;
                     UpdateSampleDelta(m_state.nexttime,
                                       m_state.time,
                                       m_state.usecs,
-                                      (uint32_t)(m_base.timediv2 * m_base.speed),
+                                      m_base.timediv2,
                                       &m_state.smpl_rem,
-                                      &m_state.smpl_delta);
-                else
-                    m_state.smpl_delta = -1;
+                                      &song_delta);
+                    m_state.smpl_delta = ScaleDeltaForSpeed(song_delta);
+                } else {
+                    m_state.smpl_delta = (uint32_t)-1;
+                }
             }
         }
     } else if (m_state.state==PlayerState::OFF || !m_base.valid) {
-//      EM_ASM_({ console.log('V2MPlayer::Render (B) a_len', $0, $1); }, a_len, m_state.state);
         if (!a_add) {
             memset(a_buffer, 0, a_len * sizeof(a_buffer[0])*2);
         }
     } else { // PlayerState::STOPPED
-//      EM_ASM_({ console.log('V2MPlayer::Render (C) a_len', $0, $1); }, a_len, m_state.state);
         synthRender(m_synth, a_buffer, a_len, nullptr, a_add);
-        // Let's try ignoring these samples...!
-        // samples_rendered = a_len;
     }
 
     if (m_fadedelta > 0)
     {
         for (uint32_t i = 0; i < a_len; i++)
         {
-            a_buffer[2*i]   *= m_fadeval;
-            a_buffer[2*i+1] *= m_fadeval;
+            buf_start[2*i]   *= m_fadeval;
+            buf_start[2*i+1] *= m_fadeval;
             m_fadeval -= m_fadedelta;
             if (m_fadeval < 0)
                 m_fadeval = 0;
@@ -441,18 +487,22 @@ int V2MPlayer::Render(float *a_buffer, uint32_t a_len, bool a_add)
         if (!m_fadeval) Stop();
     }
 
-    m_state.smpl_cur += (uint32_t)(samples_rendered * m_base.speed);
     return samples_rendered;
 }
 
 bool V2MPlayer::NoEnd()
 {
-    return ((m_base.maxtime * m_base.timediv) > m_state.smpl_cur);
+    return m_base.valid && m_state.state == PlayerState::PLAYING;
+}
+
+float V2MPlayer::LengthMs()
+{
+    return m_base.length_ms;
 }
 
 uint32_t V2MPlayer::Length()
 {
-    return ((m_base.maxtime * m_base.timediv) / m_samplerate + 1);
+    return (uint32_t)(m_base.length_ms / 1000.0f + 0.5f);
 }
 
 bool V2MPlayer::IsPlaying()
@@ -460,12 +510,30 @@ bool V2MPlayer::IsPlaying()
     return m_base.valid && m_state.state == PlayerState::PLAYING;
 }
 
-void V2MPlayer::SetSpeed(float speed) {
-  m_base.speed = speed;
+void V2MPlayer::SetSpeed(float speed)
+{
+    double new_speed = (double)speed;
+    if (new_speed < 0.1) new_speed = 0.1;
+    if (new_speed > 10.0) new_speed = 10.0;
+
+    double old_speed = (m_base.speed > 0.0) ? m_base.speed : 1.0;
+    m_base.speed = new_speed;
+
+    if (m_base.valid && m_state.state == PlayerState::PLAYING && m_state.smpl_delta != (uint32_t)-1)
+    {
+        // Rescale remaining interval immediately so speed changes take effect without waiting for the next event
+        double remaining_song = ((double)m_state.smpl_delta + m_state.speed_rem) * old_speed;
+        double new_remaining  = remaining_song / new_speed;
+        m_state.smpl_delta    = (uint32_t)new_remaining;
+        m_state.speed_rem     = new_remaining - (double)m_state.smpl_delta;
+    }
 }
 
-float V2MPlayer::GetTime() {
-  return 1000.0 * m_state.smpl_cur / m_samplerate;
+float V2MPlayer::GetTime()
+{
+    if (!m_samplerate)
+        return 0.0f;
+    return (float)(1000.0 * m_state.song_pos_smpl / (double)m_samplerate);
 }
 
 

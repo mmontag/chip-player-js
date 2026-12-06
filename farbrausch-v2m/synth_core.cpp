@@ -10,7 +10,9 @@
 // - VU meters?
 
 // Ye olde original V2 bugs you can turn on and off :)
-#define BUG_V2_FM_RANGE 0     // Broken sine range reduction for FM oscis
+#define BUG_V2_FM_RANGE     1   // Broken sine range reduction for FM oscis
+#define BUG_V2_ATAN_TABLE   1   // fastatan selects |x|>=1 table only for x in [1,2)
+#define BUG_V2_COMP_OLDMODE 1   // syCompInit leaves oldmode=0 (peak/mono/on starts at curgain=0)
 
 // Debugging tools
 #define DEBUGSCOPES 0
@@ -20,7 +22,7 @@
 // Debug scopes
 // --------------------------------------------------------------------------
 
-#if DEBUGSCOPES || defined __EMSCRIPTEN__
+#if DEBUGSCOPES
 #include "scope.h"
 #define DEBUG_PLOT_OPEN(which, title, rate, w, h) scopeOpen((which), (title), (rate), (w), (h))
 #define DEBUG_PLOT_VAL(which, value) do { float t=value; scopeSubmit((which), &t, 1); } while(0)
@@ -83,6 +85,7 @@ static const float fcgain      = 0.6f;
 static const float fcgainh     = 0.6f;
 static const float fcmdlfomul  = 1973915.49f;
 static const float fccpdfalloff = 0.9998f; // @@@BUG this should probably depend on sampling rate.
+static const float fcrms8192   = 0.0110485434560398050687631931578883f; // 1/sqrt(8192)
 
 static const float fcdcoffset  = 3.814697265625e-6f; // 2^-18
 
@@ -121,16 +124,28 @@ static float fastatan(float x)
     // we have two rational approximations: one for |x| < 1.0 and one for
     // |x| >= 1.0, both of the general form
     //   r(x) = (cx1*x + cx3*x^3) / (cxm0 + cxm2*x^2 + cxm4*x^4) + bias
-    // original V2 code uses doubles here but frankly the coefficients
-    // just aren't accurate enough to warrant it :)
-    static const float coeffs[2][6] = {
-        //          cx1          cx3         cxm0         cxm2         cxm4         bias
-        {          1.0f, 0.43157974f,        1.0f, 0.05831938f, 0.76443945f,        0.0f },
-        { -0.431597974f,       -1.0f, 0.05831938f,        1.0f, 0.76443945f, 1.57079633f },
+    // Matches synth.asm: double-precision coefficients with shared cxm2 (0.76443945)
+    // and float32 intermediate rounding per operation.
+    static const double coeffs[2][6] = {
+        //         cx1          cx3        cxm0        cxm2        cxm4   bias
+        {          1.0, 0.43157974,        1.0, 0.76443945, 0.05831938,   0.0 },
+        { -0.431597974,       -1.0, 0.05831938, 0.76443945,        1.0,
+          1.5707963267948966192313216916398 },
     };
-    const float *c = coeffs[x >= 1.0f]; // interestingly enough, V2 code does this test wrong (cmovge instead of cmovae)
+#if BUG_V2_ATAN_TABLE
+    // ASM bug (cmovge vs cmovae): uses the |x|>=1 table only for x in [1,2)
+    const double *c = coeffs[x >= 1.0f && x < 2.0f];
+#else
+    const double *c = coeffs[x >= 1.0f];
+#endif
     float x2 = x*x;
-    float r = (c[1]*x2 + c[0])*x / ((c[4]*x2 + c[3])*x2 + c[2]) + c[5];
+    float A = (float)((double)x2 * c[1]);
+    float B = (float)((double)x2 * c[4]);
+    A = (float)((double)A + c[0]);
+    B = (float)((double)B + c[3]);
+    float num = A * x;
+    float den = (float)((double)(B * x2) + c[2]);
+    float r = (float)((double)(num / den) + c[5]);
     return r * sign;
 }
 
@@ -228,11 +243,20 @@ static inline float utof23(uint32_t x)
     return f - 1.0f;
 }
 
+// x87 fistp equivalent (round-to-nearest-even, returns 0x80000000 on out-of-range/NaN)
+static inline int32_t fistp(float x)
+{
+    float r = rintf(x);
+    if (!(r >= -2147483648.0f && r < 2147483648.0f))
+        return (int32_t)0x80000000u;
+    return (int32_t)r;
+}
+
 // float from [0,1) into 0.32 unsigned fixed-point
 // this loses a bit, but that's what V2 does.
 static inline uint32_t ftou32(float v)
 {
-    return 2u * (int)(v * fc32bit);
+    return 2u * (uint32_t)fistp(v * fc32bit);
 }
 
 // linear interpolation between a and b using t.
@@ -321,14 +345,14 @@ struct V2Moog
         float t1, t2, t3, b4;
 
         in -= q * b[4]; // feedback
-        t1 = b[1]; b[1] = (in + b[0]) * p - b[1] * f;
-        t2 = b[2]; b[2] = (t1 + b[1]) * p - b[2] * f;
-        t3 = b[3]; b[3] = (t2 + b[2]) * p - b[3] * f;
-        b4   = (t3 + b[3]) * p - b[4] * f;
+        t1 = b[1]; b[1] = (in + b[0]) * p + b[1] * f;
+        t2 = b[2]; b[2] = (t1 + b[1]) * p + b[2] * f;
+        t3 = b[3]; b[3] = (t2 + b[2]) * p + b[3] * f;
+        b4   = (t3 + b[3]) * p + b[4] * f;
 
         b4 -= b4*b4*b4 * (1.0f/6.0f); // clipping
         b4 -= fcdcoffset; // un-bias
-        b[4] = b4 - fcdcoffset;
+        b[4] = b4;
         b[0] = realin;
 
         return b4;
@@ -525,7 +549,7 @@ struct V2Osc
     void chgPitch()
     {
         nffrq = inst->SRfclinfreq * calcfreq((pitch + 64.0f) / 128.0f);
-        freq = (int)(inst->SRfcobasefrq * powf(2.0f, (pitch + note - 60.0f) / 12.0f));
+        freq = fistp(inst->SRfcobasefrq * powf(2.0f, (pitch + note - 60.0f) / 12.0f));
     }
 
     void set(const syVOsc *para)
@@ -850,7 +874,7 @@ private:
             output(dest + i, gain * x);
         }
 
-        flt = nf;
+        nf = flt;
         nseed = seed;
     }
 
@@ -884,10 +908,9 @@ private:
     {
         COVER("Osc aux");
 
-        float g = gain * fcgain;
         for (int i=0; i < nsamples; i++)
         {
-            float aux = g * (src[i].l + src[i].r);
+            float aux = (src[i].l + src[i].r) * gain * fcgain;
             if (ring)
                 aux *= dest[i];
             dest[i] = aux;
@@ -1075,13 +1098,12 @@ struct V2Flt
         {
             COVER("VCF set moog");
 
-            // @@@BUG? V2 code for this part looks suspicious.
             f *= 0.25f;
             float t = 1.0f - f;
 
-            moogp = f + 0.8f * f * t;
-            moogf = 1.0f - moogp - moogp;
-            moogq = 4.0f * r * (1.0f + 0.5f * t * (1.0f - t + 5.6f * t * t));
+            moogp = f + 0.8f * (f * t);
+            moogf = 1.0f - (moogp + moogp);
+            moogq = 4.0f * r * (1.0f + 0.5f * (t * (5.6f * (t * t) + (1.0f - t))));
         }
     }
 
@@ -1150,7 +1172,7 @@ struct V2Flt
             for (int i=0; i < nsamples; i++)
             {
                 float h = flt.step_2x(src[i*step], cfreq, res);
-                dest[i*step] = flt.l + flt.b + h;
+                dest[i*step] = h + flt.b + flt.l;
             }
             lrc = flt;
             break;
@@ -1234,7 +1256,7 @@ struct V2LFO
         mode = (int)para->mode;
         sync = (int)para->sync != 0;
         eg = (int)para->egmode != 0;
-        freq = (int)(0.5f * fc32bit * calcfreq(para->rate / 128.0f));
+        freq = fistp(0.5f * fc32bit * calcfreq(para->rate / 128.0f));
         cphase = ftou32(para->phase / 128.0f);
 
         switch ((int)para->pol)
@@ -1396,9 +1418,9 @@ struct V2Dist
 
         case BITCRUSHER:
             x = para->param1 * 256.0f + 1.0f;
-            crush2 = (int)x;
+            crush2 = fistp(x);
             crush1 = gain1 * (32768.0f / x);
-            crxor = ((int)para->param2) << 9;
+            crxor = fistp(para->param2) << 9;
             break;
 
         case DECIMATOR:
@@ -1981,11 +2003,11 @@ struct V2ModDel
         fbval = (para->fb - 64.0f) / 64.0f;
 
         float lenscale = ((float)dbufmask - 1023.0f) / 128.0f;
-        dboffs[0] = (int)(para->llength * lenscale);
-        dboffs[1] = (int)(para->rlength * lenscale);
+        dboffs[0] = (uint32_t)fistp(para->llength * lenscale);
+        dboffs[1] = (uint32_t)fistp(para->rlength * lenscale);
 
-        mfreq = (int)(inst->SRfclinfreq * fcmdlfomul * calcfreq(para->mrate / 128.0f));
-        mmaxoffs = (int)(para->mdepth * 1023.0f / 128.0f);
+        mfreq = fistp(inst->SRfclinfreq * fcmdlfomul * calcfreq(para->mrate / 128.0f));
+        mmaxoffs = (uint32_t)fistp(para->mdepth * 1023.0f / 128.0f);
         mphase = ftou32((para->mphase - 64.0f) / 128.0f);
     }
 
@@ -2027,15 +2049,17 @@ private:
         uint32_t counter = mcnt + (ch ? mphase : 0);
         counter = (counter < 0x80000000u) ? counter*2 : 0xffffffffu - counter*2;
 
-        // determine effective offset
+        // determine effective offset (matches synth.asm syModDelProcessSample)
         uint64_t offs32_32 = (uint64_t)counter * mmaxoffs; // 32.32 fixed point
         uint32_t offs_int = uint32_t(offs32_32 >> 32) + dboffs[ch];
-        uint32_t index = dbptr - offs_int;
+        uint32_t idx = dbptr - offs_int - (ch ? 1u : 0u);
 
         // linear interpolation using low-order bits of offs32_32.
         float *delaybuf = db[ch];
         float x = utof23((uint32_t)(offs32_32 & 0xffffffffu));
-        float delayed = lerp(delaybuf[(index - 0) & dbufmask], delaybuf[(index - 1) & dbufmask], x);
+        float in1 = delaybuf[idx & dbufmask];
+        float in2 = delaybuf[(idx + 1) & dbufmask];
+        float delayed = in1 + (1.0f - x) * (in2 - in1);
 
         // mix and output
         delaybuf[dbptr] = in + delayed*fbval;
@@ -2093,6 +2117,7 @@ struct V2Comp
     };
 
     int mode;      // bit 0: Peak/RMS, bit 1: Stereo, bit 2: off
+    int oldmode;   // last mode seen by set() (matches asm syWComp.oldmode)
 
     float invol;     // input gain (1/threshold, internal threshold is always 0dB)
     float ratio;
@@ -2119,7 +2144,20 @@ struct V2Comp
         memset(dbuf, 0, sizeof(dbuf));
         inst = instance;
 
+#if BUG_V2_COMP_OLDMODE
+        oldmode = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            peakval[i] = 0.0f;
+            rmsval[i] = 0.0f;
+            curgain[i] = 0.0f;
+        }
+        memset(rmsbuf, 0, sizeof(rmsbuf));
+        rmscnt = 0;
+#else
+        oldmode = mode;
         reset();
+#endif
     }
 
     void reset()
@@ -2136,7 +2174,6 @@ struct V2Comp
 
     void set(const syVComp *para)
     {
-        int oldmode = mode;
         switch ((int)para->mode)
         {
         case MODE_OFF:  mode = MODE_BIT_OFF; break;
@@ -2149,11 +2186,15 @@ struct V2Comp
             mode |= MODE_BIT_STEREO;
 
         if (mode != oldmode)
+        {
+            oldmode = mode;
             reset();
+        }
 
         // @@@BUG: original V2 code uses "fcsamplesperms" here which is
         // hard-coded to 44.1kHz
-        dblen = (int)(para->lookahead * inst->SRfcsamplesperms);
+        dblen = (uint32_t)fistp(para->lookahead * inst->SRfcsamplesperms);
+        if (dblen >= COMPDLEN) dblen = COMPDLEN - 1;
 
         float thresh = 8.0f * calcfreq(para->threshold / 128.0f);
         invol = 1.0f / thresh;
@@ -2189,7 +2230,7 @@ struct V2Comp
             COVER("COMP level rms mono");
             for (int i=0; i < nsamples; i++)
             {
-                levels[i].l = levels[i].r = invol * doRMS(0.5f * (buf[i].l + buf[i].r), 0);
+                levels[i].l = levels[i].r = invol * doRMS(0.5f * (buf[i].l + buf[i].r) + fcdcoffset, 0, 0.0f);
                 rmscnt = (rmscnt + 1) & (RMSLEN - 1);
             }
             break;
@@ -2207,8 +2248,8 @@ struct V2Comp
             COVER("COMP level rms stereo");
             for (int i=0; i < nsamples; i++)
             {
-                levels[i].l = invol * doRMS(buf[i].l, 0);
-                levels[i].r = invol * doRMS(buf[i].r, 1);
+                levels[i].l = invol * doRMS(buf[i].l, 0, fcdcoffset);
+                levels[i].r = invol * doRMS(buf[i].r, 1, fcdcoffset);
                 rmscnt = (rmscnt + 1) & (RMSLEN - 1);
             }
             break;
@@ -2222,10 +2263,10 @@ struct V2Comp
 
             for (int i=0; i < nsamples; i++)
             {
-                // lookahead delay line
+                // lookahead delay line (ASM wraps with inc/cmp dblen/jbe -> ring length dblen+1)
                 float v = outvol * dbuf[dbind].ch[ch];
                 dbuf[dbind].ch[ch] = invol * buf[i].ch[ch];
-                if (++dbind >= dblen)
+                if (++dbind > dblen)
                     dbind = 0;
 
                 // determine dest gain
@@ -2253,12 +2294,14 @@ private:
         return peakval[ch];
     }
 
-    inline float doRMS(float in, int ch)
+    inline float doRMS(float in, int ch, float accumdc)
     {
-        float insq = sqr(in + fcdcoffset);
-        rmsval[ch] += insq - rmsbuf[rmscnt].ch[ch]; // add new sample, remove oldest
-        rmsbuf[rmscnt].ch[ch] = insq; // keep track of value we added
-        return sqrtf(rmsval[ch] / (float)RMSLEN);
+        rmsval[ch] -= rmsbuf[rmscnt].ch[ch]; // remove oldest
+        rmsval[ch] += accumdc;               // denormal fix (stereo: on accumulator)
+        float insq = sqr(in);
+        rmsval[ch] += insq;                  // add new sample
+        rmsbuf[rmscnt].ch[ch] = insq;        // keep track of value we added
+        return (rmsval[ch] > 0.0f) ? sqrtf(rmsval[ch]) * fcrms8192 : 0.0f;
     }
 };
 
@@ -2467,8 +2510,8 @@ struct V2Chan
         aasnd = fcgain * (para->auxasnd / 128.0f);
         absnd = fcgain * (para->auxbsnd / 128.0f);
         chgain = fcgain * (para->chanvol / 128.0f);
-        a1gain = chgain * fcgainh * (para->aux1 / 128.0f);
-        a2gain = chgain * fcgainh * (para->aux2 / 128.0f);
+        a1gain = (para->aux1 / 128.0f) * fcgainh * chgain;
+        a2gain = (para->aux2 / 128.0f) * fcgainh * chgain;
         fxr = (int)para->fxroute;
         dist.set(&para->dist);
         chorus.set(&para->chorus);
@@ -2569,7 +2612,7 @@ union V2PatchMap
 // Ronan
 // --------------------------------------------------------------------------
 
-struct syWRonan
+struct alignas(16) syWRonan
 {
     uint8_t mem[64*1024]; // "that should be enough" --synth.asm. :)
 };
@@ -2584,7 +2627,7 @@ void ronanCBNoteOn(syWRonan *pthis);
 void ronanCBNoteOff(syWRonan *pthis);
 void ronanCBSetCtl(syWRonan *pthis, uint32_t ctl, uint32_t val);
 void ronanCBProcess(syWRonan *pthis, float *buf, uint32_t len);
-void ronanCBSetSR(syWRonan *pthis, int samplerate);
+void ronanCBSetSR(syWRonan *pthis, uint32_t samplerate);
 }
 
 #else
@@ -2595,7 +2638,7 @@ static inline void ronanCBNoteOn(syWRonan *) {}
 static inline void ronanCBNoteOff(syWRonan *) {}
 static inline void ronanCBSetCtl(syWRonan *, uint32_t, uint32_t) {}
 static inline void ronanCBProcess(syWRonan *, float *, uint32_t) {}
-static inline void ronanCBSetSR(syWRonan *, int) {}
+static inline void ronanCBSetSR(syWRonan *, uint32_t) {}
 
 extern "C" void synthSetLyrics(void *, const char **) {}
 
@@ -2604,9 +2647,7 @@ extern "C" void synthSetLyrics(void *, const char **) {}
 // --------------------------------------------------------------------------
 // Synth
 // --------------------------------------------------------------------------
-#ifdef __EMSCRIPTEN__
 extern uint32_t readUintAt(const uint8_t *buf, int idx);
-#endif
 
 struct V2ChanInfo
 {
@@ -2622,7 +2663,7 @@ struct V2Synth
     static const int POLY  = 64;
     static const int CHANS = 16;
 
-    const V2PatchMap *patchmap;
+    const uint8_t *patchmap;
     uint32_t mrstat;          // running status in MIDI decoding
     uint32_t curalloc;
     int samplerate;
@@ -2680,7 +2721,7 @@ struct V2Synth
         ronanCBSetSR(&ronan, samplerate);
 
         // patch map
-        this->patchmap = (const V2PatchMap*)patchmap;	// this may be unaligned shit
+        this->patchmap = (const uint8_t*)patchmap;
 
         // init voices
         for (int i = 0; i < POLY; i++)
@@ -2702,27 +2743,6 @@ struct V2Synth
         ronanCBInit(&ronan);
         compr.init(&instance);
         dcf.init(&instance);
-
-#ifdef __EMSCRIPTEN__
-		int buf_size= 1024; // keep in sync with output audio buffer  (see SAMPLE_BUF_SIZE in apadper.cpp!)
-		// just copy the output of the different channels
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[0], 0), "channel 0", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[1], 0), "channel 1", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[2], 0), "channel 2", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[3], 0), "channel 3", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[4], 0), "channel 4", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[5], 0), "channel 5", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[6], 0), "channel 6", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[7], 0), "channel 7", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[8], 0), "channel 8", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[9], 0), "channel 9", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[10], 0), "channel 10", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[11], 0), "channel 11", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[12], 0), "channel 12", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[13], 0), "channel 13", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[14], 0), "channel 14", buf_size, 0, 0);
-		DEBUG_PLOT_OPEN(DEBUG_PLOT_CHAN(&chansw[15], 0), "channel 15", buf_size, 0, 0);
-#endif
 
         // debug plots (uncomment the ones you want)
         //int sr_plot = 44100/10; // plot rate
@@ -2863,7 +2883,7 @@ struct V2Synth
                         // used by this channel, so we can limit ourselves to killing
                         // voices from our own chan.
                         COVER("SYN find voice channel");
-                        chanmask = 0xf;
+                        chanmask = ~0;
                         chanfind = chan;
                     }
 
@@ -3058,7 +3078,7 @@ private:
     const V2Sound *getpatch(int pgm) const
     {
         assert(pgm >= 0 && pgm < 128);
-        return (const V2Sound *)&patchmap->raw_data[readUintAt((uint8_t*)patchmap->offsets, pgm)];
+        return (const V2Sound *)(patchmap + readUintAt(patchmap, pgm));
     }
 
     float getmodsource(const V2Voice *voice, int chan, int source) const

@@ -7,6 +7,7 @@
 #include "types.h"
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef _MSC_VER
 static double sFPow(double a, double b)
@@ -271,15 +272,15 @@ struct syWRonan : syVRonan
 
     void SetFrame(const Phoneme &p1s, const Phoneme &p2s, const float x, syVRonan &dest)
     {
-        static Phoneme p1,p2;
+        Phoneme p1, p2;
 
-        static const float * const p1f[] = { &p1.fnf, &p1.f1f, &p1.f2f, &p1.f3f, &f4    , &f5     , &f6};
-        static const float * const p1b[] = { &bn    , &p1.f1b, &p1.f2b, &p1.f3b, &b4    , &b5     , &b6};
-        static const float * const p1a[] = { &p1.a_n, &p1.a_1, &p1.a_2, &p1.a_3, &p1.a_4, &p1.a_56, &p1.a_56};
+        const float * const p1f[] = { &p1.fnf, &p1.f1f, &p1.f2f, &p1.f3f, &f4    , &f5     , &f6};
+        const float * const p1b[] = { &bn    , &p1.f1b, &p1.f2b, &p1.f3b, &b4    , &b5     , &b6};
+        const float * const p1a[] = { &p1.a_n, &p1.a_1, &p1.a_2, &p1.a_3, &p1.a_4, &p1.a_56, &p1.a_56};
 
-        static const float * const p2f[] = { &p2.fnf, &p2.f1f, &p2.f2f, &p2.f3f, &f4    , &f5     , &f6};
-        static const float * const p2b[] = { &bn    , &p2.f1b, &p2.f2b, &p2.f3b, &b4    , &b5     , &b6};
-        static const float * const p2a[] = { &p2.a_n, &p2.a_1, &p2.a_2, &p2.a_3, &p2.a_4, &p2.a_56, &p2.a_56};
+        const float * const p2f[] = { &p2.fnf, &p2.f1f, &p2.f2f, &p2.f3f, &f4    , &f5     , &f6};
+        const float * const p2b[] = { &bn    , &p2.f1b, &p2.f2b, &p2.f3b, &b4    , &b5     , &b6};
+        const float * const p2a[] = { &p2.a_n, &p2.a_1, &p2.a_2, &p2.a_3, &p2.a_4, &p2.a_56, &p2.a_56};
 
         p1 = p1s;
         p2 = p2s;
@@ -312,6 +313,20 @@ struct syWRonan : syVRonan
 
     void reset()
     {
+        // Full workspace reset matching original V2 binaries (clears wait4on/wait4off,
+        // phoneme sequencer counters, and filter delay lines while preserving texts,
+        // pitch, and framerate).
+        const char *sv_texts[64];
+        for (int i = 0; i < 64; i++) sv_texts[i] = texts[i];
+        float sv_pitch = pitch;
+        int sv_framerate = framerate;
+
+        memset((void*)this, 0, sizeof(*this));
+
+        for (int i = 0; i < 64; i++) texts[i] = sv_texts[i];
+        pitch = sv_pitch;
+        framerate = sv_framerate;
+
         for (int i = 0; i < 7; i++) res[i].setdef(rdef[i]);
         peq1.setdef(d_peq1);
         SetFrame(phonemes[18], phonemes[18], 0, *this); // off
@@ -469,7 +484,7 @@ extern "C" void ronanCBSetCtl(syWRonan *wsptr, uint32_t ctl, uint32_t val)
     switch (ctl)
     {
     case 4:
-        if (val < 63)
+        if (val < 64)
         {
             wsptr->reset();
 
@@ -489,7 +504,7 @@ extern "C" void ronanCBSetCtl(syWRonan *wsptr, uint32_t ctl, uint32_t val)
 
 extern "C" void ronanCBProcess(syWRonan *wsptr, float *buf, uint32_t len)
 {
-    static syVRonan deltaframe;
+    syVRonan deltaframe;
 
     // prepare interpolation
     {

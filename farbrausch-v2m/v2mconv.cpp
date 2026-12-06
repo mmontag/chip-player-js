@@ -54,39 +54,46 @@ static struct _ssbase
 
     const uint8_t *speechdata;
     int spsize;
+    int spcopy;
 
 } base;
 
 
-#ifdef __EMSCRIPTEN__
-// fix the "unaligned data access" shit
+// Portable little-endian unaligned readers/writers
 uint32_t readUint(const uint8_t *buf) {
-	return buf[0]+(buf[1]<<8)+(buf[2]<<16)+(buf[3]<<24);			
+    return (uint32_t)buf[0]
+         | ((uint32_t)buf[1] << 8)
+         | ((uint32_t)buf[2] << 16)
+         | ((uint32_t)buf[3] << 24);
 }
 uint32_t readUintAt(const uint8_t *buf, int idx) {
-	return readUint(buf + idx*sizeof(uint32_t));
+    return readUint(buf + idx * sizeof(uint32_t));
 }
 int readInt(const uint8_t *buf) {
-	uint32_t u= readUint(buf);
-	return *((int32_t*)&u);
+    uint32_t u = readUint(buf);
+    int32_t s;
+    memcpy(&s, &u, sizeof(s));
+    return s;
 }
-int readIntAt(int *buf, int idx) {	// just in case it is unaligned
-	return readInt(((const uint8_t*)buf) + idx*sizeof(uint32_t));
+int readIntAt(int *buf, int idx) {
+    return readInt(((const uint8_t*)buf) + idx * sizeof(uint32_t));
 }
 
 void writeUint(uint8_t *buf, uint32_t value) {
-	buf[0]= value & 0xff;
-	buf[1]= (value>>8) & 0xff;
-	buf[2]= (value>>16) & 0xff;
-	buf[3]= (value>>24) & 0xff;	
+    buf[0] = value & 0xff;
+    buf[1] = (value >> 8) & 0xff;
+    buf[2] = (value >> 16) & 0xff;
+    buf[3] = (value >> 24) & 0xff;
 }
 void writeInt(uint8_t *buf, int value) {
-	writeUint(buf, *((uint32_t*)&value));
+    uint32_t u;
+    int32_t s = value;
+    memcpy(&u, &s, sizeof(u));
+    writeUint(buf, u);
 }
 void writeIntAt(uint8_t *buf, int idx, int value) {
-	writeUint(buf+idx*sizeof(int), *((uint32_t*)&value));
+    writeInt(buf + idx * sizeof(int32_t), value);
 }
-#endif
 
 static void readfile(const unsigned char *inptr, const int inlen)
 {
@@ -141,22 +148,30 @@ static void readfile(const unsigned char *inptr, const int inlen)
     base.patchmap = d;
     d += base.patchsize;
 
-    if (d - inptr < inlen)
+    if ((d - inptr) + 4 <= inlen)
     {
-		base.spsize = readUint(d);
+        base.spsize = readInt(d);
         d += 4;
-        base.speechdata = d;
-        d += base.spsize;
+        int avail = inlen - (int)(d - inptr);
 
-        // small sanity check
-        if (base.spsize < 0 || base.spsize > 8192 || (d - inptr) > inlen)
+        // Preserve slightly truncated speech blocks (e.g. missing trailing NUL byte)
+        // by clamping the copy length to available input bytes and zero-padding the
+        // remainder in ConvertV2M.
+        if (base.spsize <= 0 || base.spsize > 8192 || avail < 4)
         {
             base.spsize = 0;
+            base.spcopy = 0;
             base.speechdata = 0;
+        } else
+        {
+            base.speechdata = d;
+            base.spcopy = (base.spsize <= avail) ? base.spsize : avail;
+            d += base.spcopy;
         }
     } else
     {
         base.spsize = 0;
+        base.spcopy = 0;
         base.speechdata = 0;
     }
 
@@ -298,12 +313,21 @@ void ConvertV2M(const unsigned char *inptr, const int inlen, unsigned char **out
     int i, p;
     // check version
     int vdelta = CheckV2MVersion(inptr, inlen);
+    int sppad = (base.spsize > base.spcopy) ? (base.spsize - base.spcopy) : 0;
     if (!vdelta) // if same, simply clone
     {
-        *outptr = new uint8_t[inlen + 4];
-        memset(*outptr, 0, inlen + 4);
-        *outlen = inlen + 4;
+        int sp_header_off = base.midisize + 4 + base.globsize + 4 + base.patchsize;
+        int min_out = sp_header_off + 4 + base.spsize + 4;
+        int outsize = inlen + sppad + 4;
+        if (min_out > outsize) outsize = min_out;
+        *outptr = new uint8_t[outsize];
+        memset(*outptr, 0, outsize);
+        *outlen = outsize;
         memcpy(*outptr, inptr, inlen);
+        // If readfile() rejected a missing/truncated/corrupt trailing speech field
+        // (e.g. stray trailing bytes at EOF), zero the 4-byte spsize header cleanly.
+        if (base.spsize == 0)
+            writeUint(*outptr + sp_header_off, 0);
         return;
     }
     else if (vdelta < 0) // if invalid...
@@ -326,6 +350,8 @@ void ConvertV2M(const unsigned char *inptr, const int inlen, unsigned char **out
     int gdiff = v2gsizes[v2version] - v2gsizes[vdelta];
     int pdiff = v2vsizes[v2version] - v2vsizes[vdelta];
     int newsize = inlen + gdiff + base.maxp*pdiff;
+    int exactsize = base.midisize + 4 + v2ngparms + 4 + base.patchsize + base.maxp*pdiff + 4 + base.spsize;
+    if (exactsize > newsize) newsize = exactsize;
     printf2(stderr, "old size: %d, new size: %d\n", inlen, newsize);
 
     // init new v2m
@@ -418,11 +444,12 @@ void ConvertV2M(const unsigned char *inptr, const int inlen, unsigned char **out
         }
     }
 
-    // copy speech
+    // copy speech (any truncated tail bytes remain zero-initialized)
     writeUint(newptr, base.spsize);
-	
+
     newptr += 4;
-    memcpy(newptr, base.speechdata, base.spsize);
+    if (base.spcopy > 0 && base.speechdata)
+        memcpy(newptr, base.speechdata, base.spcopy);
     newptr += base.spsize;
 
     printf2(stderr, "est size: %d, real size: %d\n", newsize, newptr - *outptr);

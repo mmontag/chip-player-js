@@ -20,7 +20,6 @@
 #include <stdint.h>
 #include <string.h>
 #include "types.h"
-#include <emscripten.h> // TODO: Remove
 
 #define V2MPLAYER_SYNC_FUNCTIONS
 
@@ -90,6 +89,7 @@ public:
 
     bool NoEnd();
     uint32_t Length();
+    float LengthMs();
 
     // returns if song is currently playing
     bool IsPlaying();
@@ -131,7 +131,6 @@ private:
     struct V2MBase {
         bool                   valid;
         const uint8_t          *patchmap;
-        uint32_t               base_timediv;
         const uint8_t          *globals;
         uint32_t               timediv;   // Ticks per beat
         uint32_t               timediv2;  // Ticks per beat * 10000
@@ -157,7 +156,8 @@ private:
 
         const char  *speechdata;
         const char  *speechptrs[256];
-        float speed;
+        double speed;
+        float  length_ms;
     };
 
     // player state
@@ -207,14 +207,15 @@ private:
 
         } chan[16];
 
-        uint32_t smpl_cur;
+        double   song_pos_smpl;
+        double   speed_rem;
         uint32_t smpl_delta;
         uint32_t smpl_rem;
         uint32_t tdif;
     };
 
     // \o/
-    uint8_t      m_synth[3*1024*1024];   // TODO: keep me uptodate or use "new"
+    alignas(16) uint8_t m_synth[3*1024*1024];   // TODO: keep me uptodate or use "new"
 
     // member variables
     uint32_t     m_tpc;
@@ -229,6 +230,7 @@ private:
     bool InitBase(const void *a_v2m);  // inits base struct from v2m
     void Reset();                      // resets player, inits synth
     void Tick();                       // one midi player tick
+    uint32_t ScaleDeltaForSpeed(uint32_t song_delta);
 };
 
 #endif

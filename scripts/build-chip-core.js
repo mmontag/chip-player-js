@@ -244,7 +244,6 @@ const chipModules = [
     enabled: true,
     sourceFiles: [
       'ronan.cpp',
-      'scope.cpp',
       'v2mplayer.cpp',
       'v2mconv.cpp',
       'synth_core.cpp',

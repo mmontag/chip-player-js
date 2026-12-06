@@ -30,7 +30,7 @@ static unsigned char v2clipboard[v2soundsize];
 static char v2clipname[256];
 
 unsigned char *soundmem= NULL;
-long          *patchoffsets;
+int32_t       *patchoffsets;
 unsigned char *editmem;
 char          patchnames[128][32];
 char          globals[v2ngparms];
@@ -48,14 +48,9 @@ char          *speechptrs[64];
 
 void sdInit()
 {
-#ifdef __EMSCRIPTEN__
-	int l= (smsize + v2soundsize)/sizeof(long)+1;
-	soundmem = (unsigned char*)new long[l];				// avoid alignment issues
-#else
-    soundmem = new unsigned char [smsize + v2soundsize];
-#endif
+    soundmem = new unsigned char[smsize + v2soundsize];
 
-    patchoffsets = (long *)soundmem;
+    patchoffsets = (int32_t *)soundmem;
     unsigned char *sptr = soundmem + 128*4;
 
     // printf("sound size: %d\n",v2nparms);
@@ -65,7 +60,7 @@ void sdInit()
     {
         if (i < 128)
         {
-            patchoffsets[i] = (long)(sptr - soundmem);
+            patchoffsets[i] = (int32_t)(sptr - soundmem);
             sprintf(s, "Init Patch #%03d", i);
             strcpy(patchnames[i], s);
         } else
@@ -141,17 +136,17 @@ void sdInit()
 
 void sdClose()
 {
-    delete soundmem;
-    delete v2vsizes;
-    delete v2topics2;
-    delete v2gtopics2;
-	
-#ifdef __EMSCRIPTEN__
-    soundmem= NULL;
-    v2vsizes= NULL;
-    v2topics2= NULL;
-    v2gtopics2= NULL;
-#endif	
+    delete[] soundmem;
+    delete[] v2vsizes;
+    delete[] v2gsizes;
+    delete[] v2topics2;
+    delete[] v2gtopics2;
+
+    soundmem = NULL;
+    v2vsizes = NULL;
+    v2gsizes = NULL;
+    v2topics2 = NULL;
+    v2gtopics2 = NULL;
 }
 
 #if FILE_IO

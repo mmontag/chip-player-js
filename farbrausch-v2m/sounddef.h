@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 // no problem if this header is included multiple times
 // in case you get any linker collisions, prepend
 // __declspec(selectany) to the problematic declaration
@@ -311,7 +313,7 @@ extern int     *v2topics2;
 extern int     *v2gtopics2;
 
 extern unsigned char *soundmem;
-extern long          *patchoffsets;
+extern int32_t       *patchoffsets;
 extern unsigned char *editmem;
 extern char     patchnames [128][32];
 extern char     globals[];
