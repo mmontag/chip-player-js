@@ -30,6 +30,47 @@ function getRollingMonthDateRange() {
   return `${startMonth} ${startDay}, ${startYear} – ${endMonth} ${endDay}, ${endYear}`;
 }
 
+const TopChartsRow = memo(function TopChartsRow({ item, index, metric, isPlaying, isLoading, onPlayTrack }) {
+  const handlePlay = useCallback((e) => {
+    onPlayTrack(item.idx, e);
+  }, [onPlayTrack, item.idx]);
+
+  const classNames = ['BrowseList-row'];
+  if (isPlaying) classNames.push('Song-now-playing');
+  if (index % 2 === 0) classNames.push('even');
+  else classNames.push('odd');
+
+  return (
+    <div
+      className={classNames.join(' ')}
+      onDoubleClick={handlePlay}
+    >
+      <div className="BrowseList-colRank">{item.rank}.</div>
+      <div className="BrowseList-colName">
+        <FavoriteButton item={item} />
+        <a
+          onClick={handlePlay}
+          href={item.url}
+          tabIndex="-1"
+        >
+          {item.name}
+        </a>
+        {isLoading && <Spinner className="BrowseList-spinner"/>}
+      </div>
+      <div
+        className="BrowseList-colPlays"
+        title={metric === 'favorites' ? `${item.count} favorites` : `${item.plays} plays`}
+      >
+        {metric === 'favorites' ? (
+          `${item.count} ${item.count === 1 ? 'favorite' : 'favorites'}`
+        ) : (
+          `${item.plays} ${item.plays === 1 ? 'play' : 'plays'}`
+        )}
+      </div>
+    </div>
+  );
+});
+
 function TopCharts(props) {
   const {
     currContext,
@@ -244,7 +285,7 @@ function TopCharts(props) {
     return { decoratedSections: decorated, topContext: contextItems };
   }, [sections]);
 
-  const handlePlayTrack = useCallback((trackIdx) => (e) => {
+  const handlePlayTrack = useCallback((trackIdx, e) => {
     e.preventDefault();
     onSongClick(null, topContext, trackIdx)(e);
   }, [onSongClick, topContext]);
@@ -308,40 +349,16 @@ function TopCharts(props) {
                   : Boolean(item.path && currContext?.[currIdx]?.path === item.path);
                 const isLoading = Boolean(loadingSongPath && item.path && item.path === loadingSongPath);
 
-                const classNames = ['BrowseList-row'];
-                if (isPlaying) classNames.push('Song-now-playing');
-                if (index % 2 === 0) classNames.push('even');
-                else classNames.push('odd');
-
                 return (
-                  <div
+                  <TopChartsRow
                     key={`${section.key}-${item.songId || item.path}-${item.idx}`}
-                    className={classNames.join(' ')}
-                    onDoubleClick={handlePlayTrack(item.idx)}
-                  >
-                    <div className="BrowseList-colRank">{item.rank}.</div>
-                    <div className="BrowseList-colName">
-                      <FavoriteButton item={item} />
-                      <a
-                        onClick={handlePlayTrack(item.idx)}
-                        href={item.url}
-                        tabIndex="-1"
-                      >
-                        {item.name}
-                      </a>
-                      {isLoading && <Spinner className="BrowseList-spinner"/>}
-                    </div>
-                    <div
-                      className="BrowseList-colPlays"
-                      title={section.metric === 'favorites' ? `${item.count} favorites` : `${item.plays} plays`}
-                    >
-                      {section.metric === 'favorites' ? (
-                        `${item.count} ${item.count === 1 ? 'favorite' : 'favorites'}`
-                      ) : (
-                        `${item.plays} ${item.plays === 1 ? 'play' : 'plays'}`
-                      )}
-                    </div>
-                  </div>
+                    item={item}
+                    index={index}
+                    metric={section.metric}
+                    isPlaying={isPlaying}
+                    isLoading={isLoading}
+                    onPlayTrack={handlePlayTrack}
+                  />
                 );
               })}
             </div>
