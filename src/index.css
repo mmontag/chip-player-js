@@ -481,7 +481,9 @@ button.box-button.AppFooter-back { padding: 0 var(--charW1); }
     box-shadow: 0 0 1px 1px inset var(--selected);
     outline: 1px solid var(--selected);
 }
-.BrowseList-row:has(a:hover) { color: var(--neutral4); }
+@media (hover: hover) {
+    .BrowseList-row:hover { color: var(--neutral4); }
+}
  }
 .BrowseList-row a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .BrowseList-colName { overflow: hidden; flex-grow: 1; display: flex; align-items: center; }
