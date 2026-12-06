@@ -100,8 +100,9 @@ class App extends React.Component {
     // │ playerNode ├─────>│  gainNode  ├─────>│ destination │
     // └────────────┘      └────────────┘      └─────────────┘
 
-    // Smaller buffer for mobile devices. 'interactive' yields 128 samples on iOS/Android.
-    const latencyHint = isMobile.any ? 'interactive' : 'playback';
+    // Use 'playback' latency hint and a larger buffer on mobile to halve main-thread
+    // ScriptProcessorNode callback frequency while preserving smooth audio playback.
+    const latencyHint = 'playback';
     let audioCtx = this.audioCtx = window.audioCtx = new (window.AudioContext || window.webkitAudioContext)({
       latencyHint,
     });
@@ -119,8 +120,9 @@ class App extends React.Component {
       });
     }
 
-    const bufferSize = Math.max( // Make sure script node bufferSize is at least baseLatency
-      Math.pow(2, Math.ceil(Math.log2((audioCtx.baseLatency || 0.001) * audioCtx.sampleRate))), 2048);
+    const minBufferSize = isMobile.any ? 4096 : 2048;
+    const bufferSize = this.bufferSize = Math.max( // Make sure script node bufferSize is at least baseLatency
+      Math.pow(2, Math.ceil(Math.log2((audioCtx.baseLatency || 0.001) * audioCtx.sampleRate))), minBufferSize);
     const gainNode = this.gainNode = audioCtx.createGain();
     gainNode.gain.value = 1;
     gainNode.connect(audioCtx.destination);
