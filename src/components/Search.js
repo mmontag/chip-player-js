@@ -22,6 +22,7 @@ export default class Search extends PureComponent {
     autoBindReact(this);
 
     this.debouncedDoSearch = debounce(this.doSearch, 150);
+    this.debouncedSyncUrl = debounce(this.syncQueryToUrl, 150);
     this.focusRaf = null;
 
     this.textInput = React.createRef();
@@ -57,6 +58,8 @@ export default class Search extends PureComponent {
 
   componentWillUnmount() {
     cancelAnimationFrame(this.focusRaf);
+    this.debouncedDoSearch.cancel();
+    this.debouncedSyncUrl.cancel();
     debouncedLogSearch.cancel();
   }
 
@@ -84,30 +87,40 @@ export default class Search extends PureComponent {
     this.onSearchInputChange(e.target.value);
   }
 
-  onSearchInputChange(val, immediate = false) {
-    this.setState({ query: val });
-    // updateQueryString({ q: val ? val.trim() : undefined });
-
+  syncQueryToUrl(val) {
     const params = new URLSearchParams(this.props.location?.search || '');
     if (val) {
       params.set('q', val);
     } else {
       params.delete('q');
     }
-    const stateUrl = '?' + params.toString().replace(/%20/g, '+');
+    const qs = params.toString().replace(/%20/g, '+');
+    const stateUrl = qs ? `?${qs}` : '';
+    if (stateUrl === (this.props.location?.search || '')) return;
     // Update address bar URL via react-router history
     this.props.history.replace({
       pathname: (this.props.location?.pathname) || '/',
-      search: stateUrl
+      search: stateUrl,
     });
+  }
+
+  onSearchInputChange(val, immediate = false) {
+    this.setState({ query: val });
 
     if (val.length) {
       if (immediate) {
+        this.debouncedDoSearch.cancel();
+        this.debouncedSyncUrl.cancel();
+        this.syncQueryToUrl(val);
         this.doSearch(val);
       } else {
+        this.debouncedSyncUrl(val);
         this.debouncedDoSearch(val);
       }
     } else {
+      this.debouncedDoSearch.cancel();
+      this.debouncedSyncUrl.cancel();
+      this.syncQueryToUrl('');
       this.showEmptyState();
     }
   }
@@ -177,14 +190,10 @@ export default class Search extends PureComponent {
   }
 
   handleClear() {
+    this.debouncedDoSearch.cancel();
+    this.debouncedSyncUrl.cancel();
     resetSearchHistory();
-    const urlParams = new URLSearchParams(this.props.location?.search || '');
-    urlParams.delete('q');
-    const search = urlParams.toString();
-    this.props.history.replace({
-      pathname: (this.props.location?.pathname) || '/',
-      search: search ? `?${search}` : ''
-    });
+    this.syncQueryToUrl('');
     this.setState({
       query: null,
       searching: false,
