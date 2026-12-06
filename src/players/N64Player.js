@@ -47,7 +47,7 @@ export default class N64Player extends Player {
     const dir = pathe.dirname(filename);
     const fsFilename = pathJoin(MOUNTPOINT, filename);
     const filePromises = [
-      ensureEmscFileWithData(this.core, fsFilename, data),
+      ensureEmscFileWithData(this.core, fsFilename, data, /*forceWrite=*/false, /*syncToIdb=*/false),
       ...psf.libraries.map(usflib => {
         const fsUsflibFilename = pathJoin(MOUNTPOINT, dir, usflib);
         const url = resolveRelativeUrl(this.songUrl, usflib);

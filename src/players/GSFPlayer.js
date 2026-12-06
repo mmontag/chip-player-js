@@ -58,7 +58,7 @@ export default class GSFPlayer extends Player {
     const dir = pathe.dirname(filename);
     const fsFilename = pathJoin(MOUNTPOINT, filename);
     const filePromises = [
-      ensureEmscFileWithData(this.core, fsFilename, data),
+      ensureEmscFileWithData(this.core, fsFilename, data, /*forceWrite=*/false, /*syncToIdb=*/false),
       ...psf.libraries.map(gsflib => {
         const fsGsflibFilename = pathJoin(MOUNTPOINT, dir, gsflib);
         const url = resolveRelativeUrl(this.songUrl, gsflib);

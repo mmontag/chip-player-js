@@ -37,8 +37,8 @@ export default class MDXPlayer extends Player {
     this.filepathMeta = Player.metadataFromFilepath(filename);
     const dir = pathe.dirname(filename);
     const mdxFilename = pathJoin(MOUNTPOINT, filename);
-    // First, write PDX sample files into Emscripten filesystem.
-    return ensureEmscFileWithData(this.core, mdxFilename, data)
+    // First, write MDX track into Emscripten filesystem (transient; keep .pdx cached in IDBFS).
+    return ensureEmscFileWithData(this.core, mdxFilename, data, /*forceWrite=*/false, /*syncToIdb=*/false)
       .then(() => {
         if (loadSignal.aborted) return;
         const pdx = this.core.ccall(

@@ -105,7 +105,7 @@ export function yieldToMain() {
   return new Promise(resolve => setTimeout(resolve, 0));
 }
 
-export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceWrite = false) {
+export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceWrite = false, syncToIdb = true) {
   if (!forceWrite && emscRuntime.FS.analyzePath(filename).exists) {
     console.debug(`${filename} exists in Emscripten file system.`);
     return Promise.resolve(filename);
@@ -114,6 +114,9 @@ export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceW
     const dir = pathe.dirname(filename);
     emscRuntime.FS.mkdirTree(dir);
     emscRuntime.FS.writeFile(filename, uint8Array);
+    if (!syncToIdb) {
+      return Promise.resolve(filename);
+    }
     return new Promise((resolve, reject) => {
       emscRuntime.FS.syncfs(false, (err) => {
         if (err) {
