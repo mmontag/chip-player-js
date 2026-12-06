@@ -23,7 +23,8 @@ import {
   pathJoin,
   postWithOptionalAuth,
   titlesFromMetadata,
-  unlockAudioContext
+  unlockAudioContext,
+  yieldToMain,
 } from '../util';
 import { logPlaySong } from '../analytics';
 import LocalFilesManager from '../LocalFilesManager';
@@ -133,6 +134,10 @@ class App extends React.Component {
     console.log('Sample rate: %d hz. Base latency: %d. Buffer size: %d.',
       audioCtx.sampleRate, audioCtx.baseLatency * audioCtx.sampleRate, bufferSize);
 
+    this.chipCorePromise = null;
+    this.initChipCoreRaf = null;
+    this.initChipCoreTimer = null;
+
     this.state = {
       ...INITIAL_PLAYBACK_STATE,
       loading: true,
@@ -146,8 +151,24 @@ class App extends React.Component {
       localFiles: [],
       theaterMode: false,
     };
+  }
 
-    this.initChipCore(audioCtx, playerNode, bufferSize);
+  componentDidMount() {
+    // Schedule chip-core init right after first paint so the UI shell paints first.
+    this.initChipCoreRaf = requestAnimationFrame(() => {
+      this.initChipCoreRaf = null;
+      this.initChipCoreTimer = setTimeout(() => {
+        this.initChipCoreTimer = null;
+        this.ensureChipCore();
+      }, 0);
+    });
+  }
+
+  ensureChipCore() {
+    if (!this.chipCorePromise) {
+      this.chipCorePromise = this.initChipCore(this.audioCtx, this.playerNode, this.bufferSize);
+    }
+    return this.chipCorePromise;
   }
 
   async initChipCore(audioCtx, playerNode, bufferSize) {
@@ -167,28 +188,36 @@ class App extends React.Component {
       return;
     }
 
+    await yieldToMain();
+
     // Get debug from location.search
     const searchParams = new URLSearchParams(window.location.search);
     const debug = searchParams.get('debug');
     // Create all the players. Players will set up IDBFS mount points.
+    // Yield after MIDIPlayer (_tp_init initializes FluidSynth + 4 OPL3 chips) so early taps can run.
+    const midiPlayer = new MIDIPlayer(this.chipCore, audioCtx.sampleRate, bufferSize, debug);
+    await yieldToMain();
+
     const players = [
-      MIDIPlayer,
-      GMEPlayer,
-      XMPPlayer,
-      V2MPlayer,
-      N64Player,
-      GSFPlayer,
-      MDXPlayer,
-      VGMPlayer,
-      SIDPlayer,
-    ].map(P => new P(this.chipCore, audioCtx.sampleRate, bufferSize, debug));
+      midiPlayer,
+      ...[
+        GMEPlayer,
+        XMPPlayer,
+        V2MPlayer,
+        N64Player,
+        GSFPlayer,
+        MDXPlayer,
+        VGMPlayer,
+        SIDPlayer,
+      ].map(P => new P(this.chipCore, audioCtx.sampleRate, bufferSize, debug)),
+    ];
     const initialSilence = this.props.userContext?.settings?.silenceDuration ?? -1;
     players.forEach(p => {
       p.audioNode = this.playerNode;
       p.setSilenceDuration(initialSilence);
     });
     this.players = players;
-    this.midiPlayer = players[0];
+    this.midiPlayer = midiPlayer;
 
     // Set up the central audio processing callback. This is where the magic happens.
     playerNode.onaudioprocess = (e) => {
@@ -207,6 +236,14 @@ class App extends React.Component {
     // Create localFilesManager before performing the syncfs.
     this.localFilesManager = new LocalFilesManager(this.chipCore.FS, 'local');
 
+    this.sequencer = new Sequencer(players, this.localFilesManager, () => this.props.userContext.settings);
+    this.sequencer.setRepeat(this.state.repeat);
+    this.sequencer.setShuffle(this.state.shuffle);
+    this.sequencer.on('sequencerStateUpdate', this.handleSequencerStateUpdate);
+    this.sequencer.on('playerError', (message) => this.props.toastContext.enqueueToast(message, ToastLevels.ERROR));
+
+    await yieldToMain();
+
     // Populate all mounted IDBFS file systems from IndexedDB.
     this.chipCore.FS.syncfs(true, (err) => {
       if (err) {
@@ -216,10 +253,6 @@ class App extends React.Component {
       this.updateLocalFiles();
       this.setState({ loadingLocalFiles: false });
     });
-
-    this.sequencer = new Sequencer(players, this.localFilesManager, () => this.props.userContext.settings);
-    this.sequencer.on('sequencerStateUpdate', this.handleSequencerStateUpdate);
-    this.sequencer.on('playerError', (message) => this.props.toastContext.enqueueToast(message, ToastLevels.ERROR));
 
     // TODO: Move to separate processUrlParams method.
     const urlParams = new URLSearchParams(window.location.search);
@@ -266,6 +299,8 @@ class App extends React.Component {
   }
 
   componentWillUnmount() {
+    cancelAnimationFrame(this.initChipCoreRaf);
+    clearTimeout(this.initChipCoreTimer);
     clearTimeout(this.loadingTimer);
     clearTimeout(this.playbackTimer);
   }
@@ -298,8 +333,8 @@ class App extends React.Component {
 
       navigator.mediaSession.setActionHandler('play', () => this.togglePause());
       navigator.mediaSession.setActionHandler('pause', () => this.togglePause());
-      navigator.mediaSession.setActionHandler('previoustrack', () => this.sequencer.prevSong());
-      navigator.mediaSession.setActionHandler('nexttrack', () => this.sequencer.nextSong());
+      navigator.mediaSession.setActionHandler('previoustrack', () => this.sequencer?.prevSong());
+      navigator.mediaSession.setActionHandler('nexttrack', () => this.sequencer?.nextSong());
       navigator.mediaSession.setActionHandler('seekbackward', () => this.seekRelative(-5000));
       navigator.mediaSession.setActionHandler('seekforward', () => this.seekRelative(5000));
     }
@@ -371,7 +406,7 @@ class App extends React.Component {
   }
 
   updateMediaSessionPositionState() {
-    if (!('mediaSession' in navigator) || !this.sequencer.getPlayer()) return;
+    if (!('mediaSession' in navigator) || !this.sequencer?.getPlayer()) return;
 
     const duration = this.state.durationMs || 0;
     const position = this.sequencer.getPlayer().getPositionMs();
@@ -383,7 +418,11 @@ class App extends React.Component {
     navigator.mediaSession.setPositionState(positionState);
   }
 
-  playContext(context, index = 0, subtune = 0) {
+  async playContext(context, index = 0, subtune = 0) {
+    if (!this.sequencer) {
+      await this.ensureChipCore();
+      if (!this.sequencer) return;
+    }
     this.sequencer.playContext(context, index, subtune);
   }
 
@@ -483,7 +522,7 @@ class App extends React.Component {
   }
 
   togglePause() {
-    if (this.state.ejected || this.state.songLoading || !this.sequencer.getPlayer()) return;
+    if (this.state.ejected || this.state.songLoading || !this.sequencer?.getPlayer()) return;
 
     const paused = this.sequencer.getPlayer().togglePause();
     if ('mediaSession' in navigator) {
@@ -509,7 +548,7 @@ class App extends React.Component {
   }
 
   handleTimeSliderChange(event) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const pos = event.target ? event.target.value : event;
     const seekMs = Math.floor(pos * this.state.durationMs);
@@ -527,7 +566,7 @@ class App extends React.Component {
   }
 
   seekRelative(ms) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const durationMs = this.state.durationMs;
     const seekMs = clamp(this.sequencer.getPlayer().getPositionMs() + ms, 0, durationMs);
@@ -551,14 +590,14 @@ class App extends React.Component {
   }
 
   handleSetVoiceMask(voiceMask) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     this.sequencer.getPlayer().setVoiceMask(voiceMask);
     this.setState({ voiceMask: [...voiceMask] });
   }
 
   handleTempoChange(event) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const value = parseFloat((event.target ? event.target.value : event)) || 1.0;
     this.sequencer.getPlayer().setTempo(value);
@@ -575,7 +614,7 @@ class App extends React.Component {
   }
 
   handleParamChange(id, value) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
     const player = this.sequencer.getPlayer();
     player.setParameter(id, value);
     this.setState(prevState => ({
@@ -603,7 +642,7 @@ class App extends React.Component {
   }
 
   setSpeedRelative(delta) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const tempo = clamp(this.state.tempo + delta, 0.1, 2);
     this.sequencer.getPlayer().setTempo(tempo);
@@ -615,25 +654,25 @@ class App extends React.Component {
 
   handleShufflePlay(path, customContext) {
     if (path === 'favorites') {
-      this.sequencer.playContext(shuffle(this.props.userContext.favesContext));
+      this.playContext(shuffle(this.props.userContext.favesContext));
     } else if (path === 'local') {
-      this.sequencer.playContext(shuffle(this.playContexts['local']));
+      this.playContext(shuffle(this.playContexts['local']));
     } else if (path === 'top') {
-      this.sequencer.playContext(shuffle(customContext || this.playContexts['top'] || []));
+      this.playContext(shuffle(customContext || this.playContexts['top'] || []));
     } else {
       // This is more like a synthetic recursive shuffle.
       // Response of this API is an array of { path, href } objects.
       fetch(`${API_BASE}/shuffle?path=${encodeURIComponent(path)}&limit=100`)
         .then(response => response.json())
         .then(json => json.items)
-        .then(items => this.sequencer.playContext(items));
+        .then(items => this.playContext(items));
     }
   }
 
   handleCycleShuffle() {
     const shuffle = (this.state.shuffle + 1) % NUM_SHUFFLE_MODES;
     this.setState({ shuffle });
-    this.sequencer.setShuffle(shuffle);
+    this.sequencer?.setShuffle(shuffle);
   }
 
   handleSongClick(song, context, index) {
@@ -642,7 +681,7 @@ class App extends React.Component {
       if (context) {
         this.playContext(context, index);
       } else if (song) {
-        this.sequencer.playContext([song]);
+        this.playContext([song]);
       }
     }
   }
@@ -656,7 +695,7 @@ class App extends React.Component {
     // TODO: Handle dropped file repeat
     const repeat = (this.state.repeat + 1) % NUM_REPEAT_MODES;
     this.setState({ repeat });
-    this.sequencer.setRepeat(repeat);
+    this.sequencer?.setRepeat(repeat);
   }
 
   toggleInfo() {
@@ -729,7 +768,9 @@ class App extends React.Component {
     this.setState({ localFiles });
   }
 
-  handleFiles = (files) => {
+  handleFiles = async (files) => {
+    await this.ensureChipCore();
+    if (!this.chipCore) return;
     const promises = files.map(async file => {
       const data = await file.arrayBuffer();
       const ext = pathe.extname(file.name).toLowerCase().substring(1);
