@@ -1019,3 +1019,127 @@ test('VGMPlayer deinterleaves 4096-frame stereo buffers, refreshes Int32Array vi
   assert.equal(songEndFired, 1);
   assert.equal(player.stopped, true);
 });
+
+test('MDXPlayer avoids double-closing on song end and advances cleanly in Sequencer', async () => {
+  const { default: Sequencer } = await import('../src/Sequencer');
+  const writtenFiles = new Map();
+  let closeCalls = 0;
+  let openCalls = 0;
+  let calcResult = 0;
+  const freedPtrs = [];
+  let nextPtr = 64;
+
+  const core = {
+    FS: {
+      mkdirTree() {},
+      mount() {},
+      filesystems: { IDBFS: {} },
+      analyzePath: (filename) => ({ exists: writtenFiles.has(filename) }),
+      writeFile: (filename, data) => writtenFiles.set(filename, data),
+      syncfs(_populate, cb) { cb(null); },
+    },
+    HEAPU8: new Uint8Array(2048),
+    _malloc: (size) => { const ptr = nextPtr; nextPtr += size; return ptr; },
+    _free: (ptr) => freedPtrs.push(ptr),
+    _mdx_create_context: () => 1,
+    _mdx_set_rate() {},
+    _mdx_set_speed() {},
+    _mdx_set_max_loop() {},
+    _mdx_get_title() {},
+    _mdx_get_position_ms: () => 199518,
+    _mdx_get_length: () => 199,
+    _mdx_get_length_ms: () => 199518,
+    _mdx_get_tracks: () => 0,
+    _mdx_get_track_mask: () => 0,
+    _mdx_calc_sample: () => calcResult,
+    _mdx_close: () => {
+      closeCalls++;
+      if (closeCalls > openCalls) {
+        throw new Error('double close');
+      }
+    },
+    ccall: (name) => {
+      if (name === 'mdx_get_pdx_filename') return null;
+      if (name === 'mdx_open') { openCalls++; return 0; }
+      return 0;
+    },
+  };
+
+  const player = new MDXPlayer(core, 44100, 256);
+  player.audioNode = { context: { state: 'suspended' } };
+
+  const sequencer = new Sequencer(
+    [player],
+    { read: () => new Uint8Array([1, 2, 3]) },
+    () => ({}),
+  );
+
+  // Stopping before any song is opened should not invoke _mdx_close.
+  player.stop();
+  assert.equal(closeCalls, 0);
+
+  sequencer.playContext([{ path: 'local/first.mdx' }, { path: 'local/second.mdx' }]);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(openCalls, 1);
+  assert.equal(closeCalls, 0);
+  assert.equal(freedPtrs.length, 1);
+  assert.equal(player.getDurationMs(), 199518);
+
+  // Trigger natural song end -> Player.advanceOrEnd() stops player & emits playerSongEnd,
+  // Sequencer.nextSong() calls playSong() -> player.stop() again. Must close only once.
+  const output = [new Float32Array(256).fill(1), new Float32Array(256).fill(1)];
+  calcResult = 0;
+  player.processAudio(output);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(output[0][0], 0);
+  assert.equal(output[1][0], 0);
+  assert.equal(closeCalls, 1);
+  assert.equal(openCalls, 2);
+  assert.equal(sequencer.getCurrSongPath(), 'local/second.mdx');
+
+  // Calling stop() repeatedly after ejection must remain a no-op.
+  sequencer.eject();
+  player.stop();
+  assert.equal(closeCalls, 2);
+});
+
+test('MDXPlayer exposes and applies indefinitePlayback via _mdx_set_max_loop', async () => {
+  const maxLoopCalls = [];
+  const core = {
+    FS: {
+      mkdirTree() {},
+      mount() {},
+      filesystems: { IDBFS: {} },
+      analyzePath: () => ({ exists: true }),
+    },
+    HEAPU8: new Uint8Array(2048),
+    _malloc: () => 0,
+    _free() {},
+    _mdx_create_context: () => 42,
+    _mdx_set_rate() {},
+    _mdx_set_speed() {},
+    _mdx_set_max_loop: (ctx, loops) => maxLoopCalls.push([ctx, loops]),
+    _mdx_get_title() {},
+    _mdx_get_position_ms: () => 0,
+    _mdx_get_length_ms: () => 120000,
+    _mdx_get_tracks: () => 0,
+    _mdx_get_track_mask: () => 0,
+    _mdx_close() {},
+    ccall: (name) => (name === 'mdx_get_pdx_filename' ? null : 0),
+  };
+
+  const player = new MDXPlayer(core, 44100, 256);
+  player.audioNode = { context: { state: 'suspended' } };
+
+  await player.loadData(new Uint8Array([1, 2, 3]), 'track.mdx', { 'mdx.indefinitePlayback': true });
+  assert.equal(player.getParameter('indefinitePlayback'), true);
+  assert.deepEqual(maxLoopCalls, [[42, 0]]);
+
+  player.setParameter('indefinitePlayback', false);
+  assert.equal(player.getParameter('indefinitePlayback'), false);
+  assert.deepEqual(maxLoopCalls, [[42, 0], [42, 3]]);
+});
