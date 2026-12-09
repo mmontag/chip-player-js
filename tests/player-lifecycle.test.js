@@ -1345,3 +1345,58 @@ test('getLoopedEvents requires CC 102, respects loop boundaries, and emits valid
   assert.deepEqual(allNotesOffEvs.map(e => e.channel).sort(), [0, 1]);
   assert.deepEqual(sustainOffEvs.map(e => e.channel).sort(), [0, 1]);
 });
+
+test('MIDIFile.getEvents unrolls CC 102/103 tracks once for piano roll parity without extra work on standard MIDIs', async () => {
+  const { default: MIDIFile } = await import('../src/players/midi/midi-helpers');
+  const { default: MIDIEvents } = await import('../src/players/midi/MIDIEvents');
+  const { parseMidiData } = await import('../src/piano-roll/midi-parser');
+
+  // 1. Standard MIDI (and CC 103-only jingle) must never invoke getLoopedEvents or getTrackEvents.
+  const standardBuf = buildFormat1Midi([
+    [
+      [0, 0x90, 60, 100],
+      [480, 0x80, 60, 0],
+      [480, 0xb0, 103, 0],
+    ],
+    [
+      [0, 0x91, 64, 100],
+      [480, 0x81, 64, 0],
+    ],
+  ]);
+  const standardMidi = new MIDIFile(standardBuf);
+  let loopedCalls = 0;
+  let trackEventCalls = 0;
+  standardMidi.getLoopedEvents = () => { loopedCalls++; return []; };
+  standardMidi.getTrackEvents = () => { trackEventCalls++; return []; };
+
+  const stdEvents = standardMidi.getEvents();
+  assert.equal(loopedCalls, 0);
+  assert.equal(trackEventCalls, 0);
+  assert.equal(stdEvents.filter(e => e.subtype === MIDIEvents.EVENT_MIDI_NOTE_ON && e.param2 > 0).length, 2);
+  // End-of-track cleanup (CC 123 + CC 64) still injected.
+  assert.equal(stdEvents.filter(e => e.subtype === MIDIEvents.EVENT_MIDI_CONTROLLER && e.param1 === 123).length, 2);
+  assert.equal(stdEvents.filter(e => e.subtype === MIDIEvents.EVENT_MIDI_CONTROLLER && e.param1 === 64).length, 2);
+
+  // 2. Asymmetric CC 102/103 MIDI: getEvents() and parseMidiData() match in duration and note count.
+  const asymBuf = buildFormat1Midi([
+    [
+      [0, 0xb0, 102, 0],
+      [0, 0x90, 60, 100],
+      [480, 0x80, 60, 0],
+      [1440, 0xb0, 103, 0], // 2000ms
+    ],
+    [
+      [0, 0xb1, 102, 0],
+      [0, 0x91, 36, 100],
+      [240, 0x81, 36, 0],
+      [240, 0xb1, 103, 0],  // 500ms -> unrolls 4x
+    ],
+  ]);
+  const asymEvents = new MIDIFile(asymBuf).getEvents();
+  const parsed = parseMidiData(asymBuf);
+
+  assert.equal(Math.round(asymEvents[asymEvents.length - 1].playTime), 2000);
+  assert.equal(Math.round(parsed.durationMs), 2000);
+  assert.equal(parsed.notes.filter(n => n.channel === 0).length, 1);
+  assert.equal(parsed.notes.filter(n => n.channel === 1).length, 4);
+});

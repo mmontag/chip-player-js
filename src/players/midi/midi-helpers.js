@@ -264,16 +264,32 @@ function sustainOff(track, channel, playTime) {
   };
 }
 
-// Fix for MIDI files missing note-off or sustain-release events before the end track event
+// Fix for MIDI files missing note-off or sustain-release events before the end track event,
+// and unroll per-track CC 102/103 loops once so playback and piano roll stay in sync.
 const originalGetEvents = MIDIFile.prototype.getEvents;
 MIDIFile.prototype.getEvents = function (...args) {
   const events = originalGetEvents.apply(this, args);
+  const canUnroll = args.length === 0 && this.header.getFormat() === 1 && this.tracks.length > 1;
+  let loopStartTimeByTrack = null;
   const trackChannels = {};
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
     const track = event.track || 0;
     if (event.channel !== undefined) {
       (trackChannels[track] || (trackChannels[track] = new Set())).add(event.channel);
+      if (canUnroll && event.type === EVENT_MIDI && event.subtype === EVENT_MIDI_CONTROLLER) {
+        if (event.param1 === CC_102_TRACK_LOOP_START) {
+          (loopStartTimeByTrack || (loopStartTimeByTrack = new Map())).set(track, event.playTime);
+        } else if (
+          event.param1 === CC_103_TRACK_LOOP_END &&
+          loopStartTimeByTrack !== null &&
+          loopStartTimeByTrack.has(track) &&
+          event.playTime > loopStartTimeByTrack.get(track)
+        ) {
+          const tracks = this.tracks.map((_, t) => this.getTrackEvents(t));
+          return this.getLoopedEvents(tracks, 1);
+        }
+      }
     } else if (event.type === MIDIEvents.EVENT_META && event.subtype === MIDIEvents.EVENT_META_END_OF_TRACK) {
       if (trackChannels[track]) {
         for (const ch of trackChannels[track]) {
