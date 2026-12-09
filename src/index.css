@@ -431,6 +431,7 @@ button.box-button.AppFooter-back { padding: 0 var(--charW1); }
     width: calc(100% - var(--knobW));
     box-sizing: border-box;
     border: 0;
+    touch-action: none;
 }
 
 .Slider-rail {

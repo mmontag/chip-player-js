@@ -8,41 +8,93 @@ export default class Slider extends PureComponent {
 
     this.node = React.createRef();
     this.knob = React.createRef();
+    this.activePointerId = null;
+    this.dragBounds = null;
+    this.draggedPos = 0;
+    this.snapbackTimer = null;
     this.state = {
       dragging: false,
       draggedPos: null,
     };
   }
 
-  onMouseMove(event) {
-    if (this.state.dragging) {
-      const node = this.node.current;
-      const knob = this.knob.current;
-      const frac = (event.clientX - node.offsetLeft - knob.offsetWidth / 2) / node.offsetWidth;
-      const pos = Math.max(Math.min(frac, 1), 0);
-      this.setState({
-        draggedPos: pos,
-      });
-      this.props.onDrag(pos);
+  componentWillUnmount() {
+    this.removeWindowListeners();
+    clearTimeout(this.snapbackTimer);
+  }
+
+  addWindowListeners() {
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerCancel);
+  }
+
+  removeWindowListeners() {
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerCancel);
+  }
+
+  getPosFromClientX(clientX) {
+    const { left, width, knobHalfWidth } = this.dragBounds;
+    if (!width) return 0;
+    const frac = (clientX - left - knobHalfWidth) / width;
+    return Math.max(Math.min(frac, 1), 0);
+  }
+
+  onPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    clearTimeout(this.snapbackTimer);
+
+    const nodeRect = this.node.current.getBoundingClientRect();
+    const knobRect = this.knob.current.getBoundingClientRect();
+    this.dragBounds = {
+      left: nodeRect.left,
+      width: nodeRect.width,
+      knobHalfWidth: knobRect.width / 2,
+    };
+    this.activePointerId = event.pointerId;
+    this.addWindowListeners();
+
+    const pos = this.getPosFromClientX(event.clientX);
+    this.draggedPos = pos;
+    this.setState({ dragging: true, draggedPos: pos });
+    this.props.onDrag(pos);
+  }
+
+  onPointerMove(event) {
+    if (this.activePointerId !== event.pointerId || !this.dragBounds) return;
+    const pos = this.getPosFromClientX(event.clientX);
+    this.draggedPos = pos;
+    this.setState({ draggedPos: pos });
+    this.props.onDrag(pos);
+  }
+
+  finishDrag(event, shouldCommit) {
+    if (this.activePointerId !== event.pointerId) return;
+    this.activePointerId = null;
+    this.dragBounds = null;
+    this.removeWindowListeners();
+    const finalPos = this.draggedPos;
+
+    // Wait a moment to prevent 'snapback' (pos momentarily won't match draggedPos)
+    clearTimeout(this.snapbackTimer);
+    this.snapbackTimer = setTimeout(() => {
+      this.setState({ dragging: false });
+    }, 150);
+
+    if (shouldCommit) {
+      this.props.onChange(finalPos);
     }
   }
 
-  onMouseDown(event) {
-    event.preventDefault();
-    event.persist();
-    document.addEventListener('mousemove', this.onMouseMove);
-    document.addEventListener('mouseup', this.onMouseUp);
-    this.setState({dragging: true}, () => this.onMouseMove(event));
+  onPointerUp(event) {
+    this.finishDrag(event, true);
   }
 
-  onMouseUp(event) {
-    document.removeEventListener('mouseup', this.onMouseUp);
-    document.removeEventListener('mousemove', this.onMouseMove);
-    // Wait a moment to prevent 'snapback' (pos momentarily won't match draggedPos)
-    setTimeout(() => {
-      this.setState({dragging: false});
-    }, 150);
-    this.props.onChange(this.state.draggedPos);
+  onPointerCancel(event) {
+    this.finishDrag(event, false);
   }
 
   render() {
@@ -50,7 +102,7 @@ export default class Slider extends PureComponent {
     return (
       <div ref={this.node}
            className="Slider"
-           onMouseDown={this.onMouseDown}>
+           onPointerDown={this.onPointerDown}>
         <div className="Slider-rail"/>
         <div className="Slider-knob"
              ref={this.knob}
