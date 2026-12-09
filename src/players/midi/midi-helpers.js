@@ -13,20 +13,32 @@ class EventIterator {
     this.curEvent = events[0];
     this.pos = 0;
     this.loopStartPos = null;
+    this.loopStartTick = null;
+    this.pendingLoop = false;
     this.elapsedLoops = 0;
     this.curTick = 0;
   }
 
   loop() {
-    // Sanity check
-    if (this.curTick < 1000000 && this.elapsedLoops < 1000) {
+    // Sanity check: require an explicit CC 102 loop start and forward tick progress
+    if (
+      this.loopStartPos !== null &&
+      this.curTick > this.loopStartTick &&
+      this.curTick < 1000000 &&
+      this.elapsedLoops < 1000
+    ) {
       this.pos = this.loopStartPos;
-      console.debug('Channel %d looped at tick %d (loop %d completed)', this.curEvent.channel, this.curTick, this.elapsedLoops);
+      console.debug('Channel %d looped at tick %d (loop %d completed)', this.curEvent?.channel, this.curTick, this.elapsedLoops);
       this.elapsedLoops++;
     }
   }
 
   next() {
+    if (this.pendingLoop) {
+      this.pendingLoop = false;
+      this.loop();
+    }
+
     const event = this.events[this.pos++];
     if (!event) return null;
 
@@ -36,10 +48,11 @@ class EventIterator {
       if (event.param1 === CC_102_TRACK_LOOP_START) {
         // console.log('loop start ch %d id %d', event.channel, event.param2);
         this.loopStartPos = this.pos;
+        this.loopStartTick = this.curTick;
       }
-      if (event.param1 === CC_103_TRACK_LOOP_END) {
-        // console.log('loop end  ch %d id %d', event.channel, event.param2);
-        this.loop();
+      if (event.param1 === CC_103_TRACK_LOOP_END && this.loopStartPos !== null) {
+        // Defer loop jump until this CC 103 event has been emitted at its playTime.
+        this.pendingLoop = true;
       }
     }
 
@@ -61,6 +74,7 @@ MIDIFile.prototype.getLoopedEvents = function (tracks, loopCount = 1) {
   let loopCountReached = false;
   const type = null;
   const subtype = null;
+  const trackChannels = {};
 
   // Reading events
   // if the read is sequential
@@ -71,7 +85,7 @@ MIDIFile.prototype.getLoopedEvents = function (tracks, loopCount = 1) {
       const eventIterator = new EventIterator(tracks[i]);
       // loooping through events
       event = eventIterator.next();
-      while (event) {
+      while (event && eventIterator.elapsedLoops < loopCount) {
         playTime += event.delta ? event.delta * tickResolution / 1000 : 0;
         if (event.type === MIDIEvents.EVENT_META) {
           // tempo change events
@@ -85,9 +99,28 @@ MIDIFile.prototype.getLoopedEvents = function (tracks, loopCount = 1) {
           (!subtype || (event.subtype && event.subtype === subtype))
         ) {
           event.playTime = playTime;
+          event.track = i;
+          if (event.channel !== undefined) {
+            (trackChannels[i] || (trackChannels[i] = new Set())).add(event.channel);
+          } else if (event.type === MIDIEvents.EVENT_META && event.subtype === MIDIEvents.EVENT_META_END_OF_TRACK) {
+            if (trackChannels[i]) {
+              for (const ch of trackChannels[i]) {
+                combinedEvents.push(allNotesOff(i, ch, playTime));
+                combinedEvents.push(sustainOff(i, ch, playTime));
+              }
+              trackChannels[i].clear();
+            }
+          }
           combinedEvents.push(event);
         }
         event = eventIterator.next();
+      }
+      if (trackChannels[i]) {
+        for (const ch of trackChannels[i]) {
+          combinedEvents.push(allNotesOff(i, ch, playTime));
+          combinedEvents.push(sustainOff(i, ch, playTime));
+        }
+        trackChannels[i].clear();
       }
     }
     // the read is concurrent
@@ -149,6 +182,17 @@ MIDIFile.prototype.getLoopedEvents = function (tracks, loopCount = 1) {
         ) {
           event.playTime = playTime;
           event.track = smallestDelta;
+          if (event.channel !== undefined) {
+            (trackChannels[smallestDelta] || (trackChannels[smallestDelta] = new Set())).add(event.channel);
+          } else if (event.type === MIDIEvents.EVENT_META && event.subtype === MIDIEvents.EVENT_META_END_OF_TRACK) {
+            if (trackChannels[smallestDelta]) {
+              for (const ch of trackChannels[smallestDelta]) {
+                combinedEvents.push(allNotesOff(smallestDelta, ch, playTime));
+                combinedEvents.push(sustainOff(smallestDelta, ch, playTime));
+              }
+              trackChannels[smallestDelta].clear();
+            }
+          }
           combinedEvents.push(event);
         }
         // get next event
@@ -159,9 +203,10 @@ MIDIFile.prototype.getLoopedEvents = function (tracks, loopCount = 1) {
       }
     } while (-1 !== smallestDelta && loopCountReached === false);
 
-    for (let i = 0; i < trackIterators.length; i++) {
-      if (trackIterators[i]?.curEvent) {
-        combinedEvents.push(allNotesOff(i, trackIterators[i].curEvent.channel, playTime));
+    for (const [track, channels] of Object.entries(trackChannels)) {
+      for (const ch of channels) {
+        combinedEvents.push(allNotesOff(Number(track), ch, playTime));
+        combinedEvents.push(sustainOff(Number(track), ch, playTime));
       }
     }
   }

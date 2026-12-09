@@ -1248,3 +1248,100 @@ test('Spectrogram cancels pending rAF on pause so rapid same-frame song switches
     globalThis.cancelAnimationFrame = origCancelRAF;
   }
 });
+
+function encodeMidiVlq(value) {
+  const bytes = [value & 0x7f];
+  let v = value >> 7;
+  while (v > 0) {
+    bytes.unshift((v & 0x7f) | 0x80);
+    v >>= 7;
+  }
+  return bytes;
+}
+
+function buildFormat1Midi(tracks, ticksPerBeat = 480) {
+  const bytes = [
+    0x4d, 0x54, 0x68, 0x64,
+    0x00, 0x00, 0x00, 0x06,
+    0x00, 0x01,
+    (tracks.length >> 8) & 0xff, tracks.length & 0xff,
+    (ticksPerBeat >> 8) & 0xff, ticksPerBeat & 0xff,
+  ];
+  for (const track of tracks) {
+    const body = [];
+    for (const [delta, ...msg] of track) {
+      body.push(...encodeMidiVlq(delta), ...msg);
+    }
+    body.push(0x00, 0xff, 0x2f, 0x00);
+    bytes.push(
+      0x4d, 0x54, 0x72, 0x6b,
+      (body.length >> 24) & 0xff,
+      (body.length >> 16) & 0xff,
+      (body.length >> 8) & 0xff,
+      body.length & 0xff,
+      ...body,
+    );
+  }
+  return new Uint8Array(bytes);
+}
+
+test('getLoopedEvents requires CC 102, respects loop boundaries, and emits valid channel cleanup', async () => {
+  const { default: MIDIFile } = await import('../src/players/midi/midi-helpers');
+  const { default: MIDIEvents } = await import('../src/players/midi/MIDIEvents');
+
+  // 1. Track with CC 103 but NO CC 102 (e.g. N64 jingle) must not loop.
+  const jingleBuf = buildFormat1Midi([
+    [
+      [0, 0x90, 60, 100],   // ch 0 note on at 0ms
+      [480, 0x80, 60, 0],   // ch 0 note off at 500ms
+      [480, 0xb0, 103, 0],  // CC 103 at 1000ms (no CC 102)
+    ],
+    [
+      [0, 0x91, 64, 100],   // ch 1 note on at 0ms
+      [480, 0x81, 64, 0],   // ch 1 note off at 500ms
+      [480, 0xb1, 103, 0],  // CC 103 at 1000ms (no CC 102)
+    ],
+  ]);
+  const jingleMidi = new MIDIFile(jingleBuf);
+  const jingleTracks = jingleMidi.tracks.map((_, i) => jingleMidi.getTrackEvents(i));
+  const jingleEvents = jingleMidi.getLoopedEvents(jingleTracks, 1);
+  const jingleNoteOns = jingleEvents.filter(e => e.subtype === MIDIEvents.EVENT_MIDI_NOTE_ON && e.param2 > 0);
+  assert.equal(jingleNoteOns.length, 2);
+  assert.equal(Math.round(jingleEvents[jingleEvents.length - 1].playTime), 1000);
+
+  // 2. Asymmetric tracks: short rhythm track loops 0..500ms while main track runs 0..2000ms
+  //    including a late note at 1875ms right before CC 103 at 2000ms.
+  const asymBuf = buildFormat1Midi([
+    [
+      [0, 0xb0, 102, 0],    // CC 102 at 0ms
+      [0, 0x90, 60, 100],   // main note 1 at 0ms
+      [480, 0x80, 60, 0],   // off at 500ms
+      [1320, 0x90, 62, 100],// late note at 1875ms (tick 1800)
+      [60, 0x80, 62, 0],    // off at 1937.5ms (tick 1860)
+      [60, 0xb0, 103, 0],   // CC 103 at 2000ms (tick 1920)
+    ],
+    [
+      [0, 0xb1, 102, 0],    // CC 102 at 0ms
+      [0, 0x91, 36, 100],   // short kick at 0ms
+      [240, 0x81, 36, 0],   // off at 250ms
+      [240, 0xb1, 103, 0],  // CC 103 at 500ms (repeats 4x across 2000ms)
+    ],
+  ]);
+  const asymMidi = new MIDIFile(asymBuf);
+  const asymTracks = asymMidi.tracks.map((_, i) => asymMidi.getTrackEvents(i));
+  const asymEvents = asymMidi.getLoopedEvents(asymTracks, 1);
+
+  const mainNoteOns = asymEvents.filter(e => e.channel === 0 && e.subtype === MIDIEvents.EVENT_MIDI_NOTE_ON && e.param2 > 0);
+  const shortNoteOns = asymEvents.filter(e => e.channel === 1 && e.subtype === MIDIEvents.EVENT_MIDI_NOTE_ON && e.param2 > 0);
+  // Main track plays once (including the late note at 1875ms); short track unrolls 4x across 0..2000ms.
+  assert.equal(mainNoteOns.length, 2);
+  assert.equal(Math.round(mainNoteOns[1].playTime), 1875);
+  assert.equal(shortNoteOns.length, 4);
+  assert.equal(Math.round(asymEvents[asymEvents.length - 1].playTime), 2000);
+
+  // Cleanup events must have valid numeric channels and include both CC 123 and CC 64.
+  const allNotesOffEvs = asymEvents.filter(e => e.subtype === MIDIEvents.EVENT_MIDI_CONTROLLER && e.param1 === 123);
+  const sustainOffEvs = asymEvents.filter(e => e.subtype === MIDIEvents.EVENT_MIDI_CONTROLLER && e.param1 === 64);
+  assert.deepEqual(allNotesOffEvs.map(e => e.channel).sort(), [0, 1]);
+  assert.deepEqual(sustainOffEvs.map(e => e.channel).sort(), [0, 1]);
+});
