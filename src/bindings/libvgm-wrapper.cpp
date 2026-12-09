@@ -243,7 +243,7 @@ lvgm_player* lvgm_init(UINT32 sample_rate) {
   auto* player = new PlayerA();
   player->SetSampleRate(sample_rate);
   player->SetPlaybackSpeed(1.0);
-  player->SetOutputSettings(sample_rate, 2, 32, 2048);
+  player->SetOutputSettings(sample_rate, 2, 32, 16384);
   player->RegisterPlayerEngine(new VGMPlayer());
   player->RegisterPlayerEngine(new S98Player());
   player->RegisterPlayerEngine(new DROPlayer());
@@ -390,14 +390,30 @@ UINT8 lvgm_start(lvgm_player *player) {
 
 UINT32 lvgm_render(lvgm_player *player, WAVE_32BS *data, UINT32 count) {
   PlayerA* playerA = real(player);
-  count *= 8; // 2 channels, 4 bytes per sample. PlayerA::Render expects buffer size in bytes.
-  UINT32 rendered = playerA->Render(count, data);
-  if (playerA->GetState() & PLAYSTATE_FIN) {
-    // Return 0 to signal end of song playback.
-    return 0;
-  } else {
-    return rendered;
+  UINT8* out = reinterpret_cast<UINT8*>(data);
+  UINT32 remainingBytes = count * 8; // 2 channels, 4 bytes per sample. PlayerA::Render expects buffer size in bytes.
+  UINT32 totalRendered = 0;
+
+  while (remainingBytes > 0) {
+    UINT32 rendered = playerA->Render(remainingBytes, out + totalRendered);
+    totalRendered += rendered;
+    remainingBytes -= rendered;
+    if (playerA->GetState() & PLAYSTATE_FIN) {
+      if (remainingBytes > 0) {
+        memset(out + totalRendered, 0, remainingBytes);
+      }
+      // Return 0 to signal end of song playback.
+      return 0;
+    }
+    if (rendered == 0) {
+      if (remainingBytes > 0) {
+        memset(out + totalRendered, 0, remainingBytes);
+      }
+      break;
+    }
   }
+
+  return totalRendered;
 }
 
 UINT8 lvgm_stop(lvgm_player *player) {
