@@ -242,7 +242,7 @@ int pcm8_open( MDX_DATA *mdx, songdata *data )
 int pcm8_close( songdata *data )
 {
   int i;
-  int free_all = FLAG_FALSE;
+  int free_all = FLAG_TRUE;
   __GETSELF(data);
 
   self->pcm8_opened = FLAG_FALSE;
@@ -251,7 +251,7 @@ int pcm8_close( songdata *data )
   pcm8_close_devs();
 
   if ( free_all == FLAG_TRUE ) {
-    for ( i=1 ; i<=0 ; i-- ) {
+    for ( i=0 ; i<2 ; i++ ) {
       if ( self->ym2151_voice[i]!=NULL ) {
 	free( self->ym2151_voice[i] );
 	self->ym2151_voice[i]=NULL;
@@ -266,6 +266,11 @@ int pcm8_close( songdata *data )
     if ( self->sample_buffer!=NULL ) {
       free( self->sample_buffer );
       self->sample_buffer = NULL;
+    }
+
+    if ( self->pcm_buffer!=NULL ) {
+      free( self->pcm_buffer );
+      self->pcm_buffer = NULL;
     }
   }
 

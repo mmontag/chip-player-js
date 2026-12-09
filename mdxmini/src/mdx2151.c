@@ -195,6 +195,11 @@ ym2151_reg_init( MDX_DATA *mdx, songdata *data )
     sample bits   = 16 bit
     */
 
+  if (self->YM2151_Instance) {
+    YM2151Shutdown(self->YM2151_Instance);
+    self->YM2151_Instance = NULL;
+  }
+
   self->YM2151_Instance = YM2151Init( 1, 4000*1000, mdx->dsp_speed );
   if (!self->YM2151_Instance) {
     return FLAG_FALSE;
