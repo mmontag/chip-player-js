@@ -32,6 +32,7 @@
 
 #define MDX_MAX_BROOK_TIME_OF_CATCH 3
 #define MDX_WAIT_INTERVAL           2
+#define MDX_DEFAULT_MAX_LOOPS       3
 
 #define FLAG_FALSE 0
 #define FLAG_TRUE  1
@@ -224,6 +225,7 @@ extern int mdx_parse_mml_get_tempo(void* in_self);
 
 extern int mdx_parse_mml_ym2151_async_get_length(songdata *data);
 extern int mdx_parse_mml_ym2151_async_get_length_ms(songdata *data);
+extern void mdx_parse_mml_ym2151_cancel_fade_out(songdata *data);
 
 
 extern void mdx_parse_mml_ym2151_async_finalize(songdata *);

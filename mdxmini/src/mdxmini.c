@@ -124,7 +124,7 @@ int mdx_open( t_mdxmini *data, char *filename , char *pcmdir )
   fm_volume           = 127;
   volume              = 127;
   is_output_to_stdout = FLAG_FALSE;
-  max_infinite_loops  = 3;
+  max_infinite_loops  = MDX_DEFAULT_MAX_LOOPS;
   fade_out_speed      = 5;
   dump_voice          = FLAG_FALSE;
   output_titles       = FLAG_FALSE;
@@ -232,8 +232,16 @@ void mdx_set_max_loop(t_mdxmini *data , int loop)
 {
 	if (!data || !data->mdx)
 		return;
+	int prev = data->mdx->max_infinite_loops;
 	data->mdx->max_infinite_loops = loop;
-	data->duration_ms = -1;
+	if (loop <= 0 && data->self && data->songdata) {
+		mdx_parse_mml_ym2151_cancel_fade_out(data->songdata);
+	}
+	int prev_nominal = prev > 0 ? prev : MDX_DEFAULT_MAX_LOOPS;
+	int next_nominal = loop > 0 ? loop : MDX_DEFAULT_MAX_LOOPS;
+	if (prev_nominal != next_nominal) {
+		data->duration_ms = -1;
+	}
 }
 
 void mdx_disp_info(t_mdxmini *data)
