@@ -99,6 +99,9 @@ int mdx_open( t_mdxmini *data, char *filename , char *pcmdir )
 
   data->nlg_tempo = -1;
   data->position_ms = 0;
+  data->position_us = 0;
+  data->sample_accum = 0.0;
+  data->duration_ms = -1;
   data->playback_speed = 1.f;
   data->seek_to_ms = -1;
   data->track_mute_mask = 0;
@@ -230,6 +233,7 @@ void mdx_set_max_loop(t_mdxmini *data , int loop)
 	if (!data || !data->mdx)
 		return;
 	data->mdx->max_infinite_loops = loop;
+	data->duration_ms = -1;
 }
 
 void mdx_disp_info(t_mdxmini *data)
@@ -287,6 +291,46 @@ int mdx_calc_sample(t_mdxmini *data, short *buf, int buffer_size) {
   samples_done = 0;
 
   do {
+    if (data->seek_to_ms != -1) {
+      long long target_us = (long long)data->seek_to_ms * 1000LL;
+      int stepped = 0;
+      if (target_us < data->position_us) {
+        // reset song state to 0
+        data->position_us = 0;
+        data->position_ms = 0;
+        data->self = mdx_parse_mml_ym2151_async_initialize(data->mdx, data->pdx, data->songdata);
+      }
+      data->samples = 0;
+      data->sample_accum = 0.0;
+      while (data->position_us < target_us && has_next) {
+        // advance frames without rendering audio
+        has_next = mdx_next_frame(data);
+        if (!has_next) break;
+        frame_microsec = mdx_frame_length(data);
+        // prevent lock
+        if (frame_microsec <= 0) frame_microsec = 1000;
+        data->position_us += frame_microsec;
+        stepped = 1;
+      }
+      data->position_ms = (int)(data->position_us / 1000LL);
+      data->seek_to_ms = -1;
+      if (!has_next) {
+        if (samples_done < buffer_size) {
+          memset(buf + (samples_done * data->channels), 0,
+                 (buffer_size - samples_done) * data->channels * sizeof(short));
+        }
+        return 0;
+      }
+      if (stepped) {
+        frame_microsec = mdx_frame_length(data);
+        if (frame_microsec <= 0) frame_microsec = 1000;
+        double exact_samples = ((double)data->mdx->dsp_speed * (double)frame_microsec / (double)data->playback_speed) / 1000000.0;
+        data->sample_accum += exact_samples;
+        data->samples = (int)data->sample_accum;
+        data->sample_accum -= data->samples;
+      }
+    }
+
     if (data->samples <= 0) {
 #ifdef USE_NLG
       if (data->nlg_tempo != data->mdx->tempo)
@@ -300,29 +344,26 @@ int mdx_calc_sample(t_mdxmini *data, short *buf, int buffer_size) {
       }
       WriteNLG_IRQ(nlgctx);
 #endif
-      if (data->seek_to_ms != -1) {
-        if (data->seek_to_ms < data->position_ms) {
-          // reset song state to 0
-          data->position_ms = 0;
-          data->self = mdx_parse_mml_ym2151_async_initialize(data->mdx, data->pdx, data->songdata);
+      has_next = mdx_next_frame(data);
+      if (!has_next) {
+        if (samples_done < buffer_size) {
+          memset(buf + (samples_done * data->channels), 0,
+                 (buffer_size - samples_done) * data->channels * sizeof(short));
         }
-        while (data->position_ms < data->seek_to_ms) {
-          // advance frames without rendering audio
-          has_next = mdx_next_frame(data);
-          frame_microsec = mdx_frame_length(data);
-          // prevent lock
-          if (frame_microsec <= 0) frame_microsec = 1000;
-          data->position_ms += frame_microsec / 1000;
-        }
-        data->seek_to_ms = -1;
-      } else {
-        has_next = mdx_next_frame(data);
-        frame_microsec = mdx_frame_length(data);
-        // prevent lock
-        if (frame_microsec <= 0) frame_microsec = 1000;
+        return 0;
       }
-      data->position_ms += frame_microsec / 1000;
-      data->samples = data->mdx->dsp_speed * (int)((float)frame_microsec / data->playback_speed) / 1000000;
+      frame_microsec = mdx_frame_length(data);
+      // prevent lock
+      if (frame_microsec <= 0) frame_microsec = 1000;
+      data->position_us += frame_microsec;
+      data->position_ms = (int)(data->position_us / 1000LL);
+      double exact_samples = ((double)data->mdx->dsp_speed * (double)frame_microsec / (double)data->playback_speed) / 1000000.0;
+      data->sample_accum += exact_samples;
+      data->samples = (int)data->sample_accum;
+      data->sample_accum -= data->samples;
+      if (data->samples <= 0) {
+        continue;
+      }
     }
 
     int batch_size = data->samples;
@@ -401,15 +442,21 @@ void mdx_get_title( t_mdxmini *data, char *title )
 	strcpy(title,data->mdx->data_title);
 }
 
-int  mdx_get_length( t_mdxmini *data )
+int  mdx_get_length_ms( t_mdxmini *data )
 {
 	if (!data || !data->self || !data->mdx || !data->songdata)
 		return 0;
-    ym2151_set_logging(0, data->songdata);
-	int len = mdx_parse_mml_ym2151_async_get_length(data->songdata);
-    ym2151_set_logging(1, data->songdata);
+	if (data->duration_ms < 0) {
+		ym2151_set_logging(0, data->songdata);
+		data->duration_ms = mdx_parse_mml_ym2151_async_get_length_ms(data->songdata);
+		ym2151_set_logging(1, data->songdata);
+	}
+	return data->duration_ms;
+}
 
-    return len;
+int  mdx_get_length( t_mdxmini *data )
+{
+	return mdx_get_length_ms(data) / 1000;
 }
 
 int  mdx_get_tracks ( t_mdxmini *data )
@@ -459,6 +506,9 @@ void mdx_close(t_mdxmini *data)
     data->samples = 0;
     data->channels = 0;
     data->position_ms = 0;
+    data->position_us = 0;
+    data->sample_accum = 0.0;
+    data->duration_ms = -1;
     data->seek_to_ms = -1;
 }
 
@@ -495,7 +545,7 @@ void mdx_set_speed(t_mdxmini *data, float speed) {
 
 void mdx_set_position_ms(t_mdxmini *data, int pos) {
   if (!data) return;
-  data->seek_to_ms = pos;
+  data->seek_to_ms = pos < 0 ? 0 : pos;
 }
 
 const char* mdx_get_pdx_filename(t_mdxmini *data, char *filename) {

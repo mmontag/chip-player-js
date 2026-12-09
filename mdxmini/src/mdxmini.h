@@ -32,6 +32,9 @@ typedef struct
 	songdata *songdata;
     int nlg_tempo;
     int position_ms;
+    long long position_us;
+    double sample_accum;
+    int duration_ms;
     int seek_to_ms;
     float playback_speed;
     int track_mute_mask;
@@ -119,6 +122,7 @@ void  mdx_get_title(t_mdxmini *data, char *title);
  * \return the length to the song, in seconds.
  */
 int   mdx_get_length(t_mdxmini *data);
+int   mdx_get_length_ms(t_mdxmini *data);
 /**
  * \brief Sets the number of loops to play when rendering this song; this is used when calculating duration.
  *

@@ -339,40 +339,44 @@ mdx_parse_mml_ym2151_async(songdata *data, int track_mute_mask)
   return FLAG_TRUE;
 }
 
-int mdx_parse_mml_ym2151_async_get_length(songdata *data)
+int mdx_parse_mml_ym2151_async_get_length_ms(songdata *data)
 {
-  int next,sec;
-  
+  int next, ms;
+
   __GETSELF(data)
-  
+
   next = 1;
-  while(next && self->mdx->elapsed_time < (1200 * 1000000))
+  while(next && self->mdx->elapsed_time < (1200LL * 1000000LL))
   {
 	next = mdx_parse_mml_ym2151_async(data, 0);
   }
-  
-  sec = (int)self->mdx->elapsed_time / 1000000;
+
+  ms = (int)(self->mdx->elapsed_time / 1000LL);
 
   /* stop */
   ym2151_all_note_off(data);
 
-  /* reinitialize */ 
+  /* reinitialize */
   mdx_init_track_work_area_ym2151(data);
   pcm8_init(data);
-  
+
   if (!ym2151_reg_init( self->mdx, data )) {
     /* failed to initialize opm! */
     return 0;
   }
-  
-  
+
   /* start parsing */
 
   self->all_track_finished=FLAG_FALSE;
   self->fade_out_wait=0;
   self->master_volume=127;
-  
-  return sec;
+
+  return ms;
+}
+
+int mdx_parse_mml_ym2151_async_get_length(songdata *data)
+{
+  return mdx_parse_mml_ym2151_async_get_length_ms(data) / 1000;
 }
 
 int
