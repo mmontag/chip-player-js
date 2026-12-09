@@ -97,10 +97,8 @@ export default class VGMPlayer extends Player {
   }
 
   processAudioInner(channels) {
-    let i, ch;
-
     if (this.paused) {
-      for (ch = 0; ch < channels.length; ch++) {
+      for (let ch = 0; ch < channels.length; ch++) {
         channels[ch].fill(0);
       }
       return;
@@ -112,15 +110,17 @@ export default class VGMPlayer extends Player {
       return;
     }
 
-    for (ch = 0; ch < channels.length; ch++) {
-      for (i = 0; i < this.bufferSize; i++) {
-        channels[ch][i] = this.core.getValue(
-          this.buffer +           // Interleaved channel format
-          i * 4 * 2 +             // frame offset   * bytes per sample * num channels +
-          ch * 4,                 // channel offset * bytes per sample
-          'i32'                   // the sample values are 32-bit integer
-        ) / INT32_MAX;
-      }
+    if (this.lastHeapBuffer !== this.core.HEAPU8.buffer) {
+      this.wasmView = new Int32Array(this.core.HEAPU8.buffer, this.buffer, this.bufferSize * 2);
+      this.lastHeapBuffer = this.core.HEAPU8.buffer;
+    }
+
+    const ch0 = channels[0];
+    const ch1 = channels[1];
+    const view = this.wasmView;
+    for (let i = 0; i < this.bufferSize; i++) {
+      ch0[i] = view[i * 2] / INT32_MAX;
+      ch1[i] = view[i * 2 + 1] / INT32_MAX;
     }
   }
 

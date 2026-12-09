@@ -6,6 +6,7 @@ import SIDPlayer from '../src/players/SIDPlayer';
 import MDXPlayer from '../src/players/MDXPlayer';
 import N64Player from '../src/players/N64Player';
 import GSFPlayer from '../src/players/GSFPlayer';
+import VGMPlayer from '../src/players/VGMPlayer';
 
 test('a new load and stopping invalidate previous player work', () => {
   const player = new Player({}, 44100);
@@ -957,4 +958,64 @@ test('Player.processAudio exits cleanly when processAudioInner enters transition
   assert.equal(player.silenceSamplesRemaining, Math.round(1.0 * sampleRate));
   assert.equal(output[0][0], 0);
   assert.equal(output[1][0], 0);
+});
+
+test('VGMPlayer deinterleaves 4096-frame stereo buffers, refreshes Int32Array view on heap growth, and handles song end', () => {
+  const sampleRate = 48000;
+  const bufferSize = 4096;
+  const ptr = 64;
+  let heapBuffer = new ArrayBuffer(ptr + bufferSize * 8 + 64);
+  let renderReturn = bufferSize * 8;
+
+  const core = {
+    HEAPU8: new Uint8Array(heapBuffer),
+    _malloc: () => ptr,
+    _lvgm_init: () => 1,
+    _lvgm_set_yrw801_rom_path: () => {},
+    _lvgm_stop: () => {},
+    stringToNewUTF8: () => 0,
+    _lvgm_render: (_ctx, bufPtr, count) => {
+      assert.equal(bufPtr, ptr);
+      assert.equal(count, bufferSize);
+      if (renderReturn === 0) return 0;
+      const view = new Int32Array(core.HEAPU8.buffer, bufPtr, count * 2);
+      for (let i = 0; i < count; i++) {
+        view[i * 2] = 0x4000000;      // +0.5 after / 0x8000000
+        view[i * 2 + 1] = -0x2000000; // -0.25 after / 0x8000000
+      }
+      return renderReturn;
+    },
+  };
+
+  const player = new VGMPlayer(core, sampleRate, bufferSize);
+  player.resume();
+
+  const output = [new Float32Array(bufferSize), new Float32Array(bufferSize)];
+  player.processAudioInner(output);
+
+  assert.equal(output[0][0], 0.5);
+  assert.equal(output[1][0], -0.25);
+  assert.equal(output[0][2048], 0.5);
+  assert.equal(output[1][2048], -0.25);
+  assert.equal(output[0][4095], 0.5);
+  assert.equal(output[1][4095], -0.25);
+
+  // Simulate Emscripten ALLOW_MEMORY_GROWTH replacing the underlying ArrayBuffer.
+  heapBuffer = new ArrayBuffer(ptr + bufferSize * 8 + 4096);
+  core.HEAPU8 = new Uint8Array(heapBuffer);
+  output[0].fill(0);
+  output[1].fill(0);
+  player.processAudioInner(output);
+
+  assert.equal(output[0][4095], 0.5);
+  assert.equal(output[1][4095], -0.25);
+
+  // End-of-song signaling when _lvgm_render returns 0.
+  let songEndFired = 0;
+  player.on('playerSongEnd', () => songEndFired++);
+  renderReturn = 0;
+  player.processAudioInner(output);
+
+  assert.equal(songEndFired, 1);
+  assert.equal(player.stopped, true);
 });
