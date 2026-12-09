@@ -98,6 +98,7 @@ export default class Spectrogram {
     this.dataPtr = this.core._malloc(cqtSize * 4);
 
     this.paused = true;
+    this.rafId = null;
     this.mode = MODE_LINEAR;
     this.weighting = WEIGHTING_NONE;
 
@@ -123,15 +124,18 @@ export default class Spectrogram {
 
     this.pianoKeysImage = pianoKeysImage;
     this.lastData = [];
-
-    this.updateFrame();
   }
 
   setPaused(paused) {
-    if (this.paused && !paused) {
-      requestAnimationFrame(this.updateFrame);
-    }
     this.paused = paused;
+    if (paused) {
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+    } else if (this.rafId === null) {
+      this.rafId = requestAnimationFrame(this.updateFrame);
+    }
   }
 
   setMode(mode) {
@@ -157,8 +161,9 @@ export default class Spectrogram {
   }
 
   updateFrame() {
+    this.rafId = null;
     if (this.paused) return;
-    requestAnimationFrame(this.updateFrame);
+    this.rafId = requestAnimationFrame(this.updateFrame);
 
     const fqHeight = this.freqCanvas.height;
     const canvasWidth = this.freqCanvas.width;

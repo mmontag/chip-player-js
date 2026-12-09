@@ -1143,3 +1143,108 @@ test('MDXPlayer exposes and applies indefinitePlayback via _mdx_set_max_loop', a
   assert.equal(player.getParameter('indefinitePlayback'), false);
   assert.deepEqual(maxLoopCalls, [[42, 0], [42, 3]]);
 });
+
+test('Spectrogram cancels pending rAF on pause so rapid same-frame song switches never spawn duplicate loops', async () => {
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const origRAF = globalThis.requestAnimationFrame;
+  const origCancelRAF = globalThis.cancelAnimationFrame;
+
+  const scheduled = new Map();
+  const cancelled = [];
+  let nextId = 1;
+
+  const stubCtx = {
+    fillStyle: '',
+    fillRect() {},
+    translate() {},
+    drawImage() {},
+    setTransform() {},
+  };
+  const makeCanvas = () => ({ width: 8, height: 8, getContext: () => stubCtx });
+
+  globalThis.window = { location: { search: '' } };
+  globalThis.document = { createElement: () => makeCanvas() };
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    scheduled.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelled.push(id);
+    scheduled.delete(id);
+  };
+
+  try {
+    const { default: Spectrogram } = await import('../src/Spectrogram');
+    const heap = new Float32Array(64);
+    const core = {
+      _cqt_init: () => 16,
+      _cqt_bin_to_freq: () => 440,
+      _malloc: () => 0,
+      _cqt_calc() {},
+      _cqt_render_line() {},
+      HEAPF32: heap,
+    };
+    const audioCtx = {
+      sampleRate: 44100,
+      createAnalyser: () => ({
+        frequencyBinCount: 16,
+        getByteFrequencyData() {},
+        getFloatTimeDomainData() {},
+      }),
+    };
+    const sourceNode = { connect() {} };
+
+    const spec = new Spectrogram(core, audioCtx, sourceNode, makeCanvas(), makeCanvas(), null);
+    spec.setSpeed(2);
+    assert.equal(scheduled.size, 0);
+
+    let frameDraws = 0;
+    const origUpdate = spec.updateFrame;
+    spec.updateFrame = () => {
+      frameDraws++;
+      origUpdate();
+    };
+
+    const flushFrame = () => {
+      const callbacks = [...scheduled.entries()];
+      scheduled.clear();
+      for (const [, cb] of callbacks) cb();
+    };
+
+    // Start playing
+    spec.setPaused(false);
+    spec.setPaused(false);
+    assert.equal(scheduled.size, 1);
+
+    // Run one frame -> schedules next rAF
+    flushFrame();
+    assert.equal(frameDraws, 1);
+    assert.equal(scheduled.size, 1);
+
+    // Simulate 3 fast same-frame song switches (paused: true -> paused: false before next vsync)
+    for (let i = 0; i < 3; i++) {
+      spec.setPaused(true);
+      spec.setPaused(false);
+    }
+    assert.equal(cancelled.length, 3);
+    assert.equal(scheduled.size, 1);
+
+    // Next vsync must draw exactly once, not 4x
+    flushFrame();
+    assert.equal(frameDraws, 2);
+    assert.equal(scheduled.size, 1);
+
+    // Pausing cancels pending rAF cleanly
+    spec.setPaused(true);
+    assert.equal(scheduled.size, 0);
+    flushFrame();
+    assert.equal(frameDraws, 2);
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.document = origDocument;
+    globalThis.requestAnimationFrame = origRAF;
+    globalThis.cancelAnimationFrame = origCancelRAF;
+  }
+});

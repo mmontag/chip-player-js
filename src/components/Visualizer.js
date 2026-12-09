@@ -60,6 +60,10 @@ export default class Visualizer extends PureComponent {
     }
   }
 
+  componentWillUnmount() {
+    this.spectrogram?.setPaused(true);
+  }
+
   isCurrentSongMidi() {
     return !!(
       (this.props.songPath && /\.(mid|midi|smf)$/i.test(this.props.songPath)) ||
