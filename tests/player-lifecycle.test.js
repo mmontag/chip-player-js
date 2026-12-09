@@ -1400,3 +1400,60 @@ test('MIDIFile.getEvents unrolls CC 102/103 tracks once for piano roll parity wi
   assert.equal(parsed.notes.filter(n => n.channel === 0).length, 1);
   assert.equal(parsed.notes.filter(n => n.channel === 1).length, 4);
 });
+
+test('MIDIPlayer plays SoundFont MIDI jingles once and matches piano roll duration on asymmetric loops', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const { parseMidiData } = await import('../src/piano-roll/midi-parser');
+
+  const baseCore = createMockMidiCore();
+  const core = {
+    ...baseCore,
+    FS: {
+      ...baseCore.FS,
+      analyzePath: (p) => ({ exists: p.endsWith('.sf2') }),
+    },
+    _tp_set_ch10_melodic() {},
+  };
+  const player = new MIDIPlayer(core, 44100, 256);
+  player._loadSoundfont = () => {};
+  player.fetchCatalogMetadata = async () => ({});
+
+  // 1. N64 jingle with CC 103 only plays once (no 2x unrolling).
+  const jingleBuf = buildFormat1Midi([
+    [
+      [0, 0x90, 60, 100],
+      [480, 0x80, 60, 0],
+      [480, 0xb0, 103, 0],
+    ],
+    [
+      [0, 0x91, 64, 100],
+      [480, 0x81, 64, 0],
+      [480, 0xb1, 103, 0],
+    ],
+  ]);
+  await player.loadData(jingleBuf, 'Nintendo 64 (SoundFont MIDI)/Mario Kart 64/21 - Starting Race (Versus).mid', {});
+  const parsedJingle = parseMidiData(jingleBuf);
+  assert.equal(Math.round(player.getDurationMs()), 1000);
+  assert.equal(Math.round(player.getDurationMs()), Math.round(parsedJingle.durationMs));
+
+  // 2. N64 asymmetric track plays main song once while unrolling short rhythm track, matching piano roll.
+  const asymBuf = buildFormat1Midi([
+    [
+      [0, 0xb0, 102, 0],
+      [0, 0x90, 60, 100],
+      [480, 0x80, 60, 0],
+      [1440, 0xb0, 103, 0],
+    ],
+    [
+      [0, 0xb1, 102, 0],
+      [0, 0x91, 36, 100],
+      [240, 0x81, 36, 0],
+      [240, 0xb1, 103, 0],
+    ],
+  ]);
+  await player.loadData(asymBuf, 'Nintendo 64 (SoundFont MIDI)/Bomberman 64/09 - Black City.mid', {});
+  const parsedAsym = parseMidiData(asymBuf);
+  assert.equal(Math.round(player.getDurationMs()), 2000);
+  assert.equal(Math.round(player.getDurationMs()), Math.round(parsedAsym.durationMs));
+  assert.equal(parsedAsym.notes.filter(n => n.channel === 1).length, 4);
+});

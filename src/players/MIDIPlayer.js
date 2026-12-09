@@ -389,8 +389,9 @@ export default class MIDIPlayer extends Player {
       });
 
     const midiFile = new MIDIFile(data);
-    // Checking filepath doesn't work for dragged files. Force to true during development.
-    const useTrackLoops = filepath.includes('SoundFont MIDI');
+    // Disabled: 1x per-track CC 102/103 loop unrolling is handled inside MIDIFile.getEvents()
+    // so playback and the piano roll visualizer stay in sync and non-looping jingles play once.
+    const useTrackLoops = false;
     this.midiFilePlayer.load(midiFile, useTrackLoops);
     this.midiFilePlayer.play();
 
