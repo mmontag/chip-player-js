@@ -9,8 +9,19 @@ const fileExtensions = [
 ];
 const MOUNTPOINT = '/mdx';
 const INT16_MAX = Math.pow(2, 16) - 1;
+const DEFAULT_MAX_LOOPS = 3;
 
 export default class MDXPlayer extends Player {
+  paramDefs = [
+    {
+      id: 'indefinitePlayback',
+      label: 'Indefinite Playback',
+      type: 'toggle',
+      hint: 'Ignore track length metadata for looping tracks and loop indefinitely.',
+      defaultValue: false,
+    },
+  ];
+
   constructor(...args) {
     super(...args);
     autoBind(this);
@@ -210,6 +221,19 @@ export default class MDXPlayer extends Player {
     this.muteAudioDuringCall(this.audioNode, () =>
       this.core._mdx_set_position_ms(this.mdxCtx, seekMs)
     );
+  }
+
+  setParameter(id, value) {
+    switch (id) {
+      case 'indefinitePlayback':
+        value = !!value;
+        this.params[id] = value;
+        if (this.mdxCtx && this.core._mdx_set_max_loop) {
+          this.core._mdx_set_max_loop(this.mdxCtx, value ? 0 : DEFAULT_MAX_LOOPS);
+        }
+        break;
+      default:
+    }
   }
 
   stop() {
