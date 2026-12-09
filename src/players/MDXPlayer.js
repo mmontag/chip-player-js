@@ -22,9 +22,9 @@ export default class MDXPlayer extends Player {
     this.playerKey = 'mdx';
     this.name = 'Sharp X68000 MDX Player';
     this.speed = 1;
+    this.isOpen = false;
     this.mdxCtx = this.core._mdx_create_context();
     this.core._mdx_set_rate(this.sampleRate);
-    this.core._mdx_set_dir(this.mdxCtx, MOUNTPOINT);
     this.fileExtensions = fileExtensions;
     this.buffer = this.core._malloc(this.bufferSize * 4); // 2 ch, 16-bit
   }
@@ -73,20 +73,24 @@ export default class MDXPlayer extends Player {
           err = this.core.ccall(
             'mdx_open', 'number',
             ['number', 'string', 'string'],
-            [this.mdxCtx, mdxFilename, null],
+            [this.mdxCtx, mdxFilename, MOUNTPOINT],
           );
 
           if (err !== 0) {
             console.error("mdx_load_file failed. error code: %d", err);
             throw Error('mdx_load_file failed');
           }
+          this.isOpen = true;
 
           // Metadata
-          const ptr = this.core._malloc(256);
+          const titleBufLen = 1024;
+          const ptr = this.core._malloc(titleBufLen);
           this.core._mdx_get_title(this.mdxCtx, ptr);
-          const buf = this.core.HEAPU8.subarray(ptr, ptr + 256);
-          const len = buf.indexOf(0);
+          const buf = this.core.HEAPU8.subarray(ptr, ptr + titleBufLen);
+          const nullIdx = buf.indexOf(0);
+          const len = nullIdx === -1 ? buf.length : nullIdx;
           const title = new TextDecoder("shift-jis").decode(buf.subarray(0, len));
+          if (this.core._free) this.core._free(ptr);
           this.metadata = { title: title || pathe.basename(filename) };
 
           this.resolveParamValues(persistedSettings);
@@ -109,6 +113,9 @@ export default class MDXPlayer extends Player {
 
     const next = this.core._mdx_calc_sample(this.mdxCtx, this.buffer, this.bufferSize);
     if (next === 0) {
+      for (ch = 0; ch < channels.length; ch++) {
+        channels[ch].fill(0);
+      }
       this.handleSongEnd();
       return;
     }
@@ -139,6 +146,9 @@ export default class MDXPlayer extends Player {
   }
 
   getDurationMs() {
+    if (this.core._mdx_get_length_ms) {
+      return this.core._mdx_get_length_ms(this.mdxCtx);
+    }
     return this.core._mdx_get_length(this.mdxCtx) * 1000;
   }
 
@@ -204,7 +214,10 @@ export default class MDXPlayer extends Player {
 
   stop() {
     super.stop();
-    this.core._mdx_close(this.mdxCtx);
+    if (this.isOpen) {
+      this.core._mdx_close(this.mdxCtx);
+      this.isOpen = false;
+    }
     console.debug('MDXPlayer.stop()');
   }
 }

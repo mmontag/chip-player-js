@@ -358,6 +358,7 @@ const chipModules = [
       '_mdx_calc_log',
       '_mdx_get_title',
       '_mdx_get_length',
+      '_mdx_get_length_ms',
       '_mdx_set_max_loop',
       '_mdx_get_tracks',
       '_mdx_get_current_notes',
