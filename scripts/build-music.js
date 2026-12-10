@@ -6,7 +6,7 @@ const { Command } = require('commander');
 const chalk = require('chalk');
 const { toArabic } = require('roman-numerals');
 const { FORMATS } = require('../src/config/index');
-const { SOURCES, ensureSourceSchema, songIdFromMd5 } = require('../server/sources');
+const { SOURCES, EXTERNAL_ROOT_DIRS, ensureSourceSchema, songIdFromMd5 } = require('../server/sources');
 const { parseMetadata } = require('./metadata-parsers');
 
 
@@ -366,6 +366,8 @@ if (!options.resetDb) {
   try {
     const rows = db.prepare('SELECT path, mtime, sort_order FROM music WHERE source_id = ?').all(SOURCES.LOCAL);
     for (const row of rows) {
+      const topDir = row.path.split('/')[0];
+      if (EXTERNAL_ROOT_DIRS.has(topDir)) continue;
       existingFiles.set(row.path, { mtime: row.mtime, sort_order: row.sort_order });
     }
     if (options.verbose) console.log(chalk.cyan(`Loaded ${existingFiles.size} existing local entries.`));
@@ -491,6 +493,8 @@ async function processDirectory(fullPath, relativePath, parentId = null, parentS
     const entryRelativePath = path.join(relativePath, entry.name);
 
     if (entry.isDirectory()) {
+      // External archive roots (and their synced local overlays) are managed by import-external.js.
+      if (relativePath === '' && EXTERNAL_ROOT_DIRS.has(entry.name)) continue;
       allChildren.push({ type: 'dir', name: entry.name, fullPath: entryFullPath, relativePath: entryRelativePath });
     } else {
       const ext = path.extname(entry.name).toLowerCase();
