@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const Database = require('better-sqlite3');
 const { Command } = require('commander');
 const chalk = require('chalk');
@@ -12,7 +13,16 @@ const {
   ensureModlandMtimeColumn,
   hydrateModlandMtimes,
 } = require('./modland-mtime');
+const {
+  resolveOverlayDir,
+  syncOverlayToCatalog,
+  loadLocalOverlay,
+} = require('./external-overlay');
 
+const CATALOG_DIR = path.resolve(__dirname, '../catalog');
+const DEFAULT_OVERLAY_ROOT = fs.existsSync(CATALOG_DIR)
+  ? path.dirname(fs.realpathSync(CATALOG_DIR))
+  : path.resolve(__dirname, '..');
 const CATALOG_DB_PATH = path.resolve(__dirname, '../server/catalog.db');
 const MODARCHIVE_DB_PATH = path.resolve(__dirname, '../server/modarchive.db');
 const MODLAND_DB_PATH = path.resolve(__dirname, '../server/modland.db');
@@ -23,7 +33,7 @@ const NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivi
 const MODARCHIVE_ROOT = 'modarchive.org';
 const MODLAND_ROOT = 'modland.com';
 
-const ENABLED_SOURCES = new Set(['modarchive']);
+const ENABLED_SOURCES = new Set(['modarchive', 'modland']);
 const SOURCE_META = {
   modarchive: { sourceId: SOURCES.MODARCHIVE, rootName: MODARCHIVE_ROOT },
   modland: { sourceId: SOURCES.MODLAND, rootName: MODLAND_ROOT },
@@ -78,7 +88,8 @@ function parseCliArgs(argv) {
     .option('--prune-raw-meta', 'Clear unused raw_meta column across catalog.db during import', false)
     .option('--vacuum', 'Run VACUUM after import to reclaim disk space', false)
     .option('--remove', 'Remove the specified source from catalog.db instead of importing', false)
-    .option('--allow-disabled', 'Allow importing a currently disabled source (e.g. modland)', false)
+    .option('--allow-disabled', 'Allow importing a currently disabled source', false)
+    .option('--overlay-root <path>', 'Parent directory containing <rootName>-local overlay folders', DEFAULT_OVERLAY_ROOT)
     .option('--modland-tar <path>', 'Path to 2014 Modland tar listing for offline mtime backfill', DEFAULT_MODLAND_TAR_PATH)
     .option('--scrape-mtimes', 'Opt-in: scrape modland.com HTML listings for tracks still missing mtime', false)
     .option('--scrape-concurrency <number>', 'Concurrent HTTP requests when scraping modland.com mtimes', '3')
@@ -416,7 +427,27 @@ async function loadModlandTracks(maxCount, opts = {}) {
   };
 }
 
-function buildDirectoryTree(rootName, tracks) {
+function mergeRemoteAndOverlayTracks(remoteTracks, overlay) {
+  if (!overlay || overlay.tracks.length === 0) {
+    return { tracks: remoteTracks, replacedCount: 0 };
+  }
+  const overlayPaths = new Set(overlay.tracks.map((t) => t.path));
+  let replacedCount = 0;
+  const filteredRemote = [];
+  for (const t of remoteTracks) {
+    if (overlayPaths.has(t.path)) {
+      replacedCount++;
+      continue;
+    }
+    filteredRemote.push(t);
+  }
+  return {
+    tracks: [...filteredRemote, ...overlay.tracks],
+    replacedCount,
+  };
+}
+
+function buildDirectoryTree(rootName, tracks, overlay = null) {
   const dirs = new Map();
 
   function ensureDir(dirPath) {
@@ -437,6 +468,8 @@ function buildDirectoryTree(rootName, tracks) {
       totalSize: 0,
       mtime: null,
       sortOrder: 0,
+      imagePath: null,
+      textContents: [],
       childDirs: [],
       files: [],
     };
@@ -490,6 +523,25 @@ function buildDirectoryTree(rootName, tracks) {
     return NUMERIC_COLLATOR.compare(a.path, b.path);
   });
 
+  // Top-down image & text inheritance across both remote and overlay dirs/tracks
+  for (const dir of sortedDirs) {
+    const parent = dir.parentPath ? dirs.get(dir.parentPath) : null;
+    const ownImage = overlay?.dirImages?.get(dir.path) || null;
+    dir.imagePath = ownImage || parent?.imagePath || null;
+
+    const ownTexts = overlay?.dirTexts?.get(dir.path);
+    dir.textContents = (ownTexts && ownTexts.length > 0)
+      ? ownTexts
+      : (parent?.textContents || []);
+
+    for (const file of dir.files) {
+      file.imagePath = file.specificImagePath || dir.imagePath || null;
+      file.textContents = file.specificTextContent
+        ? [file.specificTextContent, ...dir.textContents]
+        : dir.textContents;
+    }
+  }
+
   return sortedDirs;
 }
 
@@ -521,18 +573,26 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
   }
   const rootId = rootDir.id;
 
-  const deleteMusicBySourceStmt = db.prepare('DELETE FROM music WHERE source_id = ?');
+  const deleteMusicBySourceStmt = db.prepare(`
+    DELETE FROM music
+    WHERE source_id = ?
+       OR (source_id = 0 AND path >= ? AND path < ?)
+  `);
   const deleteDirsByPrefixStmt = db.prepare('DELETE FROM directories WHERE path = ? OR (path >= ? AND path < ?)');
+  const findImageStmt = db.prepare('SELECT id FROM images WHERE path = ?');
+  const insertImageStmt = db.prepare('INSERT INTO images (path) VALUES (?)');
+  const findTextStmt = db.prepare('SELECT id FROM texts WHERE hash = ?');
+  const insertTextStmt = db.prepare('INSERT INTO texts (hash, content) VALUES (?, ?)');
   const insertDirStmt = db.prepare(`
     INSERT INTO directories (parent_id, name, path, image_id, text_ids, sort_order, count, total_size, mtime)
-    VALUES (?, ?, ?, NULL, '[]', ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertMusicStmt = db.prepare(`
     INSERT INTO music (
-      directory_id, filename, path, extension, song_id, title, artist, contributor, game, system,
+      directory_id, filename, path, extension, song_id, old_song_id, title, artist, contributor, game, system,
       copyright, file_size, mtime, raw_meta, image_id, text_ids, soundfont, md5, sort_order, source_id, external_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, NULL, NULL, '[]', NULL, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?, ?)
   `);
   const getTopDirsStmt = db.prepare('SELECT id, name FROM directories WHERE parent_id = ?');
   const updateDirSortOrderStmt = db.prepare('UPDATE directories SET sort_order = ? WHERE id = ?');
@@ -544,6 +604,35 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
       (SELECT COALESCE(SUM(file_size), 0) FROM music WHERE directory_id = ?) AS total_size
   `);
   const updateDirStatsStmt = db.prepare('UPDATE directories SET count = ?, total_size = ? WHERE id = ?');
+
+  const imageIdCache = new Map();
+  const textIdCache = new Map();
+
+  function getImageId(imagePath) {
+    if (!imagePath) return null;
+    if (imageIdCache.has(imagePath)) return imageIdCache.get(imagePath);
+    const existing = findImageStmt.get(imagePath);
+    const id = existing ? existing.id : insertImageStmt.run(imagePath).lastInsertRowid;
+    imageIdCache.set(imagePath, id);
+    return id;
+  }
+
+  function getTextIdsJson(contents) {
+    if (!contents || contents.length === 0) return '[]';
+    const ids = [];
+    for (const content of contents) {
+      if (!content) continue;
+      const hash = crypto.createHash('sha256').update(content).digest('hex');
+      let id = textIdCache.get(hash);
+      if (id === undefined) {
+        const existing = findTextStmt.get(hash);
+        id = existing ? existing.id : insertTextStmt.run(hash, content).lastInsertRowid;
+        textIdCache.set(hash, id);
+      }
+      ids.push(id);
+    }
+    return JSON.stringify(ids);
+  }
 
   const tx = db.transaction(() => {
     // Drop FTS triggers during bulk write so FTS5 can be rebuilt once cleanly at the end.
@@ -563,7 +652,7 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
       const tBatch = Date.now();
       const { sourceId, rootName, tracks, dirs } = batch;
 
-      const deletedTracks = deleteMusicBySourceStmt.run(sourceId).changes;
+      const deletedTracks = deleteMusicBySourceStmt.run(sourceId, `${rootName}/`, `${rootName}0`).changes;
       const deletedDirs = deleteDirsByPrefixStmt.run(rootName, `${rootName}/`, `${rootName}0`).changes;
       if (tracks.length === 0 && dirs.length === 0) {
         console.log(chalk.green(
@@ -583,6 +672,8 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
           parentId,
           dir.name,
           dir.path,
+          getImageId(dir.imagePath),
+          getTextIdsJson(dir.textContents),
           dir.sortOrder,
           dir.count,
           dir.totalSize,
@@ -599,11 +690,17 @@ function ingestIntoCatalog(db, batches, { pruneRawMeta, verbose }) {
           track.path,
           track.extension,
           track.songId,
+          track.oldSongId || null,
           track.title,
           track.artist,
+          track.contributor || null,
+          track.game || null,
           track.system,
+          track.copyright || null,
           track.fileSize,
           track.mtime,
+          getImageId(track.imagePath),
+          getTextIdsJson(track.textContents),
           track.md5,
           track.sortOrder,
           track.sourceId,
@@ -663,12 +760,37 @@ async function main() {
     const loaded = src === 'modarchive'
       ? loadModArchiveTracks(limit)
       : await loadModlandTracks(limit, options);
-    const dirs = buildDirectoryTree(loaded.rootName, loaded.tracks);
-    const totalBytes = loaded.tracks.reduce((sum, t) => sum + t.fileSize, 0);
+
+    if (src === 'modland' && loaded.stats.mtimeStats.interrupted) {
+      console.log(chalk.yellow('\nScrape interrupted; scraped mtimes were saved to modland.db. Skipping catalog.db write.'));
+      return;
+    }
+
+    const overlayDir = resolveOverlayDir(options.overlayRoot, loaded.rootName);
+    const overlay = loadLocalOverlay(loaded.rootName, overlayDir, { validExtensions: VALID_EXTENSIONS });
+    let overlaySyncStats = null;
+    if (overlay) {
+      const catalogTargetDir = path.join(CATALOG_DIR, loaded.rootName);
+      overlaySyncStats = syncOverlayToCatalog(overlayDir, catalogTargetDir, {
+        dryrun: options.dryrun,
+        validExtensions: VALID_EXTENSIONS,
+      });
+    }
+
+    const { tracks: mergedTracks, replacedCount } = mergeRemoteAndOverlayTracks(loaded.tracks, overlay);
+    const dirs = buildDirectoryTree(loaded.rootName, mergedTracks, overlay);
+    const totalBytes = mergedTracks.reduce((sum, t) => sum + t.fileSize, 0);
 
     console.log(chalk.white(`  Root folder:  ${loaded.rootName}`));
-    console.log(chalk.white(`  Tracks:       ${loaded.tracks.length.toLocaleString()} (${formatBytes(totalBytes)})`));
+    console.log(chalk.white(`  Tracks:       ${mergedTracks.length.toLocaleString()} (${formatBytes(totalBytes)})`));
     console.log(chalk.white(`  Directories:  ${dirs.length.toLocaleString()}`));
+    if (overlay) {
+      console.log(chalk.gray(
+        `  Overlay:      ${overlayDir} [tracks=${overlay.stats.trackCount.toLocaleString()}, ` +
+        `overrode=${replacedCount}, images=${overlay.stats.imageCount}, texts=${overlay.stats.textCount}, ` +
+        `sync: copied=${overlaySyncStats.copied}, skipped=${overlaySyncStats.skipped}, removed=${overlaySyncStats.removed}]`
+      ));
+    }
     if (src === 'modarchive') {
       const { linkedCount, guessedCount, unknownCount, collisions, skippedBadExt } = loaded.stats;
       console.log(chalk.gray(
@@ -690,13 +812,9 @@ async function main() {
           `  Tip:          run with --scrape-mtimes to fetch remaining ${ms.remainingMissingDirs.toLocaleString()} dirs from modland.com`
         ));
       }
-      if (ms.interrupted) {
-        console.log(chalk.yellow('\nScrape interrupted; scraped mtimes were saved to modland.db. Skipping catalog.db write.'));
-        return;
-      }
     }
 
-    batches.push({ ...loaded, dirs });
+    batches.push({ ...loaded, tracks: mergedTracks, dirs });
   }
 
   if (batches.length === 0) {
@@ -763,5 +881,7 @@ if (require.main === module) {
 module.exports = {
   MODLAND_EXCLUDED_EXTENSIONS,
   MODLAND_EXCLUDED_FORMATS,
+  mergeRemoteAndOverlayTracks,
   buildDirectoryTree,
+  ingestIntoCatalog,
 };
