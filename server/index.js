@@ -222,10 +222,10 @@ app.get('/preview', cache1Hour, async (req, res) => {
     const song = getSongImageByIdStmt.get(`${songId}*`) || getSongImageByOldIdStmt.get(`${songId}*`);
     let imageUrl = null;
 
-    if (song && song.source_id === SOURCES.LOCAL) {
+    if (song) {
       if (song.image_path) {
         imageUrl = path.join(LOCAL_CATALOG_ROOT, song.image_path);
-      } else if (song.path && song.path.endsWith('.sid')) {
+      } else if (song.source_id === SOURCES.LOCAL && song.path && song.path.endsWith('.sid')) {
         const sidMeta = getSidMetadataByPathStmt.get('_' + song.path);
         if (sidMeta) {
           imageUrl = await getCsdbImageUrl(sidMeta.csdbid);
@@ -506,7 +506,7 @@ router.get('/metadata', cache1Hour, (req, res, next) => {
       } catch (e) {}
     }
 
-    const imageUrl = meta.source_id === SOURCES.LOCAL && meta.image_path
+    const imageUrl = meta.image_path
       ? resolveAudioUrl({ path: meta.image_path, source_id: SOURCES.LOCAL }, localCatalogUrl)
       : null;
 

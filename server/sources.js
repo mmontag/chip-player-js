@@ -12,6 +12,10 @@ const SOURCE_RECORDS = [
   [SOURCES.MODLAND, 'modland.com'],
 ];
 
+const EXTERNAL_ROOT_DIRS = new Set(
+  SOURCE_RECORDS.filter(([id]) => id !== SOURCES.LOCAL).map(([, name]) => name)
+);
+
 const MODARCHIVE_DOWNLOAD_BASE = 'https://api.modarchive.org/downloads.php?moduleid=';
 const MODLAND_PUBLIC_BASE = 'https://modland.com/pub/modules/';
 
@@ -82,6 +86,7 @@ function resolveAudioUrl(row, localCatalogUrl = '') {
 module.exports = {
   SOURCES,
   SOURCE_RECORDS,
+  EXTERNAL_ROOT_DIRS,
   MODARCHIVE_DOWNLOAD_BASE,
   MODLAND_PUBLIC_BASE,
   songIdFromMd5,
