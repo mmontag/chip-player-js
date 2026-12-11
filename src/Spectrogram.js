@@ -49,6 +49,8 @@ const MODE_CONSTANT_Q = 2;
 
 const WEIGHTING_NONE = 0;
 const WEIGHTING_A = 1;
+const REF_FRAME_MS = 1000 / 60;
+const MAX_FRAME_DT_MS = 100;
 const colorMap = createSplineScale([
   '#000000',
   '#0000a0',
@@ -99,6 +101,9 @@ export default class Spectrogram {
 
     this.paused = true;
     this.rafId = null;
+    this.lastFrameTime = null;
+    this.scrollAccum = 0;
+    this.specSpeed = 2;
     this.mode = MODE_LINEAR;
     this.weighting = WEIGHTING_NONE;
 
@@ -133,6 +138,8 @@ export default class Spectrogram {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
+      this.lastFrameTime = null;
+      this.scrollAccum = 0;
     } else if (this.rafId === null) {
       this.rafId = requestAnimationFrame(this.updateFrame);
     }
@@ -158,17 +165,30 @@ export default class Spectrogram {
 
   setSpeed(speed) {
     this.specSpeed = speed;
+    this.scrollAccum = 0;
   }
 
-  updateFrame() {
+  updateFrame(timestamp) {
     this.rafId = null;
     if (this.paused) return;
     this.rafId = requestAnimationFrame(this.updateFrame);
 
+    const now = typeof timestamp === 'number' ? timestamp : performance.now();
+    const dt = this.lastFrameTime === null
+      ? REF_FRAME_MS
+      : Math.min(MAX_FRAME_DT_MS, Math.max(0, now - this.lastFrameTime));
+    this.lastFrameTime = now;
+
+    // Normalize scroll speed to a 60 fps reference while always stepping by an
+    // integer number of pixels. Error-diffusing around 0 avoids 1/3px judder
+    // from minor rAF jitter at 60 Hz while matching speed across 30/60/120+ Hz.
+    this.scrollAccum += this.specSpeed * (dt / REF_FRAME_MS);
+    const shift = Math.round(this.scrollAccum);
+    this.scrollAccum -= shift;
+
     const fqHeight = this.freqCanvas.height;
     const canvasWidth = this.freqCanvas.width;
     const hCoeff = fqHeight / 256.0;
-    const specSpeed = this.specSpeed;
     const data = this.byteFrequencyData;
     const analyserNode = this.analyserNode;
     const freqCtx = this.freqCtx;
@@ -176,8 +196,10 @@ export default class Spectrogram {
     const tempCtx = this.tempCtx;
     freqCtx.fillStyle = 'black';
     freqCtx.fillRect(0, 0, this.freqCanvas.width, this.freqCanvas.height);
-    tempCtx.fillStyle = '#000033';
-    tempCtx.fillRect(0, 0, this.tempCanvas.width, specSpeed);
+    if (shift > 0) {
+      tempCtx.fillStyle = '#000033';
+      tempCtx.fillRect(0, 0, this.tempCanvas.width, shift);
+    }
     const _start = performance.now();
     const dataHeap = new Float32Array(this.core.HEAPF32.buffer, this.dataPtr, this.cqtSize);
     const bins = this.fftSize / 2;
@@ -189,8 +211,10 @@ export default class Spectrogram {
         const h =     data[x] * hCoeff | 0;
         freqCtx.fillStyle = style;
         freqCtx.fillRect(x, fqHeight - h, 1, h);
-        tempCtx.fillStyle = style;
-        tempCtx.fillRect(x, 0, 1, specSpeed);
+        if (shift > 0) {
+          tempCtx.fillStyle = style;
+          tempCtx.fillRect(x, 0, 1, shift);
+        }
       }
     } else if (this.mode === MODE_LOG) {
       analyserNode.getByteFrequencyData(data);
@@ -202,8 +226,10 @@ export default class Spectrogram {
         const style =    colorMap(data[i] || 0);
         freqCtx.fillStyle = style;
         freqCtx.fillRect(x, fqHeight - h, binWidth, h);
-        tempCtx.fillStyle = style;
-        tempCtx.fillRect(x, 0, binWidth, specSpeed);
+        if (shift > 0) {
+          tempCtx.fillStyle = style;
+          tempCtx.fillRect(x, 0, binWidth, shift);
+        }
       }
     } else if (this.mode === MODE_CONSTANT_Q) {
       analyserNode.getFloatTimeDomainData(dataHeap);
@@ -218,21 +244,25 @@ export default class Spectrogram {
           const style = colorMap(val);
           freqCtx.fillStyle = style;
           freqCtx.fillRect(x, fqHeight - h, 1, h);
-          tempCtx.fillStyle = style;
-          tempCtx.fillRect(x, 0, 1, specSpeed);
+          if (shift > 0) {
+            tempCtx.fillStyle = style;
+            tempCtx.fillRect(x, 0, 1, shift);
+          }
         }
       }
     }
 
     const _middle = performance.now();
 
-    // translate the transformation matrix. subsequent draws happen in this frame
-    tempCtx.translate(0, specSpeed);
-    // draw the copied image
-    tempCtx.drawImage(this.tempCanvas, 0, 0);
-    // reset the transformation matrix
-    tempCtx.setTransform(1, 0, 0, 1, 0, 0);
-    this.specCtx.drawImage(this.tempCanvas, 0, 0);
+    if (shift > 0) {
+      // translate the transformation matrix. subsequent draws happen in this frame
+      tempCtx.translate(0, shift);
+      // draw the copied image
+      tempCtx.drawImage(this.tempCanvas, 0, 0);
+      // reset the transformation matrix
+      tempCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.specCtx.drawImage(this.tempCanvas, 0, 0);
+    }
 
     const _end = performance.now();
 

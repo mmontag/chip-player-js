@@ -177,7 +177,7 @@ export default class Visualizer extends PureComponent {
                 }
               </div>
             }
-            <div title="Vertical scrolling speed (pixels per frame)">
+            <div title="Vertical scrolling speed">
               <span className='VisualizerParams-label'>Speed:</span>
               {
                 SPEEDS.map((speed, i) =>
