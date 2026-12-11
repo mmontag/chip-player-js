@@ -68,6 +68,7 @@ typedef struct ShowCQT {
   int fft_size;
   int out_bins; // kernel table size?
   int attack_size; // num samples in 1/30th of a second
+  int max_fft_bin;
   float volume;
   float basefreq;
   float endfreq;
@@ -192,6 +193,9 @@ FFT_CALC_FUNC(32768, 8192)
 
 static void fft_calc(Complex *v, int n) {
   switch (n) {
+    case 512:
+      fft_calc_512(v);
+      break;
     case 1024:
       fft_calc_1024(v);
       break;
@@ -245,6 +249,7 @@ int cqt_init(int rate, int width, float volume, float freq_min, float freq_max, 
   }
 
   cqt.out_bins = cqt.width * (1 + !!super);
+  cqt.max_fft_bin = 0;
   double log_base = log(cqt.basefreq);
   double log_end = log(cqt.endfreq);
   for (int f = 0, idx = 0; f < cqt.out_bins; f++) {
@@ -267,6 +272,8 @@ int cqt_init(int rate, int width, float volume, float freq_min, float freq_max, 
     int start = ceil(center - 0.5 * flen);
     int end = floor(center + 0.5 * flen);
     int len = end - start + 1;
+    if (end > cqt.max_fft_bin)
+      cqt.max_fft_bin = end;
 
     if (idx + len + 1000 > MAX_KERNEL_SIZE)
       return 0;
@@ -291,25 +298,91 @@ void cqt_calc(const float *input_L, const float *input_R) {
   int fft_size_q = cqt.fft_size >> 2;
   int shift = fft_size_h - cqt.attack_size;
 
-  // Appears to put the left channel in reals and right channel in imaginaries
-  // so it will do the FFT on both channels at once
   if (!input_R || input_L == input_R) {
-    // Only operate on input_L
-    for (int x = 0; x < cqt.attack_size; x++) {
-      int i = 4 * cqt.reversed_bit_tbl[x];
-      cqt.fft_buf[i] = (Complex) {input_L[shift + x], 0};
-      cqt.fft_buf[i + 1] = (Complex) {cqt.attack_tbl[x] * input_L[fft_size_h + shift + x], 0};
-      cqt.fft_buf[i + 2] = (Complex) {input_L[fft_size_q + shift + x], 0};
-      cqt.fft_buf[i + 3] = (Complex) {0, 0};
+    // Mono real-input fast path: pack even/odd real samples into an N/2-point
+    // complex FFT (RFFT) and exploit Hermitian symmetry in the kernel pass.
+    int attack_pairs = cqt.attack_size >> 1;
+    const float *in0 = input_L + shift;
+    const float *in1 = input_L + shift + fft_size_h;
+
+    for (int r = 0; r < attack_pairs; r++) {
+      int i = 2 * cqt.reversed_bit_tbl[r];
+      int p = 2 * r;
+      cqt.fft_buf[i]     = (Complex) {in0[p], in0[p + 1]};
+      cqt.fft_buf[i + 1] = (Complex) {cqt.attack_tbl[p] * in1[p], cqt.attack_tbl[p + 1] * in1[p + 1]};
     }
-    for (int x = cqt.attack_size; x < fft_size_q; x++) {
-      int i = 4 * cqt.reversed_bit_tbl[x];
-      cqt.fft_buf[i] = (Complex) {input_L[shift + x], 0};
-      cqt.fft_buf[i + 1] = (Complex) {0, 0};
-      cqt.fft_buf[i + 2] = (Complex) {input_L[fft_size_q + shift + x], 0};
-      cqt.fft_buf[i + 3] = (Complex) {0, 0};
+    int r_start = attack_pairs;
+    if (cqt.attack_size & 1) {
+      int i = 2 * cqt.reversed_bit_tbl[r_start];
+      int p = 2 * r_start;
+      cqt.fft_buf[i]     = (Complex) {in0[p], in0[p + 1]};
+      cqt.fft_buf[i + 1] = (Complex) {cqt.attack_tbl[p] * in1[p], 0.0f};
+      r_start++;
+    }
+    for (int r = r_start; r < fft_size_q; r++) {
+      int i = 2 * cqt.reversed_bit_tbl[r];
+      int p = 2 * r;
+      cqt.fft_buf[i]     = (Complex) {in0[p], in0[p + 1]};
+      cqt.fft_buf[i + 1] = (Complex) {0.0f, 0.0f};
+    }
+
+    fft_calc(cqt.fft_buf, fft_size_h);
+
+    // Unpack N/2-point complex spectrum into N/2+1 bins of the N-point real DFT
+    Complex z0 = cqt.fft_buf[0];
+    cqt.fft_buf[0]             = (Complex) {z0.re + z0.im, 0.0f};
+    cqt.fft_buf[fft_size_h]    = (Complex) {z0.re - z0.im, 0.0f};
+    cqt.fft_buf[fft_size_q].im = -cqt.fft_buf[fft_size_q].im;
+
+    const Complex *w = cqt.exp_tbl + cqt.fft_size;
+    for (int k = 1; k < fft_size_q; k++) {
+      int mk = fft_size_h - k;
+      Complex z1 = cqt.fft_buf[k];
+      Complex z2 = cqt.fft_buf[mk];
+
+      float er = 0.5f * (z1.re + z2.re);
+      float ei = 0.5f * (z1.im - z2.im);
+      float or_ = 0.5f * (z1.im + z2.im);
+      float oi = 0.5f * (z2.re - z1.re);
+
+      float wr = w[k].re;
+      float wi = w[k].im;
+      float tr = wr * or_ - wi * oi;
+      float ti = wr * oi + wi * or_;
+
+      cqt.fft_buf[k]  = (Complex) {er + tr, ei + ti};
+      cqt.fft_buf[mk] = (Complex) {er - tr, ti - ei};
+    }
+
+    // Mirror past Nyquist only if a kernel window extends beyond N/2
+    for (int k = fft_size_h + 1; k <= cqt.max_fft_bin && k < cqt.fft_size; k++) {
+      Complex c = cqt.fft_buf[cqt.fft_size - k];
+      cqt.fft_buf[k] = (Complex) {c.re, -c.im};
+    }
+
+    for (int x = 0, m = 0; x < cqt.out_bins; x++) {
+      int len = cqt.kernel[m].i;
+      int start = cqt.kernel[m + 1].i;
+      if (!len) {
+        cqt.color_buf[x] = 0;
+        continue;
+      }
+      const Complex *fft = cqt.fft_buf + start;
+      const Kernel *kern = cqt.kernel + m + 2;
+      float ar = 0.0f, ai = 0.0f;
+      for (int y = 0; y < len; y++) {
+        float u = kern[y].f;
+        ar += u * fft[y].re;
+        ai += u * fft[y].im;
+      }
+      // By Hermitian symmetry (fft[N-i] = conj(fft[i])), b = conj(a),
+      // so v0 = 2*a, v1 = 0, and 0.5*(|v0|^2 + |v1|^2) = 2*|a|^2.
+      cqt.color_buf[x] = sqrtf(cqt.volume * sqrtf(2.0f * (ar * ar + ai * ai)));
+      m += len + 2;
     }
   } else {
+    // Stereo path: pack left channel in reals and right channel in imaginaries
+    // to compute both channels in a single complex FFT.
     for (int x = 0; x < cqt.attack_size; x++) {
       int i = 4 * cqt.reversed_bit_tbl[x];
       cqt.fft_buf[i] = (Complex) {input_L[shift + x], input_R[shift + x]};
@@ -325,38 +398,38 @@ void cqt_calc(const float *input_L, const float *input_R) {
       cqt.fft_buf[i + 2] = (Complex) {input_L[fft_size_q + shift + x], input_R[fft_size_q + shift + x]};
       cqt.fft_buf[i + 3] = (Complex) {0, 0};
     }
-  }
 
-  fft_calc(cqt.fft_buf, cqt.fft_size);
+    fft_calc(cqt.fft_buf, cqt.fft_size);
 
-  for (int x = 0, m = 0; x < cqt.out_bins; x++) {
-    int len = cqt.kernel[m].i;
-    int start = cqt.kernel[m + 1].i;
-    if (!len) {
-      cqt.color_buf[x] = 0;
-      continue;
+    for (int x = 0, m = 0; x < cqt.out_bins; x++) {
+      int len = cqt.kernel[m].i;
+      int start = cqt.kernel[m + 1].i;
+      if (!len) {
+        cqt.color_buf[x] = 0;
+        continue;
+      }
+      Complex a = {0, 0}, b = {0, 0};
+      for (int y = 0; y < len; y++) {
+        int i = start + y;
+        int j = cqt.fft_size - i;
+        float u = cqt.kernel[m + 2 + y].f;
+        a.re += u * cqt.fft_buf[i].re;
+        a.im += u * cqt.fft_buf[i].im;
+        b.re += u * cqt.fft_buf[j].re;
+        b.im += u * cqt.fft_buf[j].im;
+      }
+      // Left channel
+      Complex v0 = {a.re + b.re, a.im - b.im};
+      float r0 = v0.re * v0.re + v0.im * v0.im;
+
+      // Right channel - real and imaginary swapped. Is this a 90 degree rotation?
+      Complex v1 = {b.im + a.im, b.re - a.re};
+      float r1 = v1.re * v1.re + v1.im * v1.im;
+
+      cqt.color_buf[x] = sqrtf(cqt.volume * sqrtf(0.5f * (r0 + r1)));
+
+      m += len + 2;
     }
-    Complex a = {0, 0}, b = {0, 0};
-    for (int y = 0; y < len; y++) {
-      int i = start + y;
-      int j = cqt.fft_size - i;
-      float u = cqt.kernel[m + 2 + y].f;
-      a.re += u * cqt.fft_buf[i].re;
-      a.im += u * cqt.fft_buf[i].im;
-      b.re += u * cqt.fft_buf[j].re;
-      b.im += u * cqt.fft_buf[j].im;
-    }
-    // Left channel
-    Complex v0 = {a.re + b.re, a.im - b.im};
-    float r0 = v0.re * v0.re + v0.im * v0.im;
-
-    // Right channel - real and imaginary swapped. Is this a 90 degree rotation?
-    Complex v1 = {b.im + a.im, b.re - a.re};
-    float r1 = v1.re * v1.re + v1.im * v1.im;
-
-    cqt.color_buf[x] = sqrtf(cqt.volume * sqrtf(0.5f * (r0 + r1)));
-
-    m += len + 2;
   }
 
   // supersampling case
