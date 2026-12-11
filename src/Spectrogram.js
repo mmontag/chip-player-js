@@ -85,6 +85,13 @@ function _getAWeighting(f) {
     ((f2 + 424.36) * Math.sqrt((f2 + 11599.29) * (f2 + 544496.41)) * (f2 + 148840000));
 }
 
+function _hasSignal(arr) {
+  for (let i = 0, len = arr.length; i < len; i++) {
+    if (arr[i] !== 0) return true;
+  }
+  return false;
+}
+
 export default class Spectrogram {
   constructor(chipCore, audioCtx, sourceNode, freqCanvas, specCanvas, pianoKeysImage, minDb = -90, maxDb = -30) {
     autoBind(this);
@@ -109,6 +116,7 @@ export default class Spectrogram {
     }
     this.cqtSize = cqtSize;
     this.dataPtr = this.core._malloc(cqtSize * 4);
+    this.dataHeap = null;
 
     this.paused = true;
     this.rafId = null;
@@ -143,6 +151,7 @@ export default class Spectrogram {
     this.freqU32 = new Uint32Array(this.freqImageData.data.buffer);
     this.lineImageData = this.lineCtx.createImageData(this.lineCanvas.width, 1);
     this.lineU32 = new Uint32Array(this.lineImageData.data.buffer);
+    this.updateLogBinLUT();
 
     this.pianoKeysImage = pianoKeysImage;
   }
@@ -170,9 +179,28 @@ export default class Spectrogram {
     }
   }
 
+  updateLogBinLUT() {
+    const bins = this.fftSize / 2;
+    const canvasWidth = this.freqCanvas.width;
+    const logmax = Math.log(bins);
+    const lut = new Int16Array(bins + 1);
+    for (let i = 0; i <= bins; i++) {
+      const x = (Math.log(i + 1) / logmax) * canvasWidth | 0;
+      lut[i] = x < canvasWidth ? x : canvasWidth;
+    }
+    this.logBinX = lut;
+  }
+
   setFFTSize(size) {
     this.fftSize = size;
-    this.analyserNode.fftSize = size;
+    if (this.mode !== MODE_CONSTANT_Q) {
+      this.analyserNode.fftSize = size;
+    }
+    const bins = size / 2;
+    if (this.byteFrequencyData.length < bins) {
+      this.byteFrequencyData = new Uint8Array(bins);
+    }
+    this.updateLogBinLUT();
   }
 
   setWeighting(mode) {
@@ -216,7 +244,6 @@ export default class Spectrogram {
     }
 
     const _start = performance.now();
-    const dataHeap = new Float32Array(this.core.HEAPF32.buffer, this.dataPtr, this.cqtSize);
     const bins = this.fftSize / 2;
 
     if (this.mode === MODE_LINEAR) {
@@ -235,16 +262,14 @@ export default class Spectrogram {
       }
     } else if (this.mode === MODE_LOG) {
       analyserNode.getByteFrequencyData(data);
-      const logmax = Math.log(bins);
+      const logBinX = this.logBinX;
       for (let i = 0; i < bins; i++) {
-        const x =        (Math.log(i + 1) / logmax) * canvasWidth | 0;
-        if (x >= canvasWidth) break;
-        const binWidth = (Math.log(i + 2) / logmax) * canvasWidth - x | 0;
-        if (binWidth <= 0) continue;
-        const xEnd = x + binWidth < canvasWidth ? x + binWidth : canvasWidth;
-        const val =      data[i] || 0;
-        const h =        (val * hCoeff) | 0;
-        const color =    COLOR_LUT_U32[val];
+        const x = logBinX[i];
+        const xEnd = logBinX[i + 1];
+        if (xEnd <= x) continue;
+        const val = data[i];
+        const h = (val * hCoeff) | 0;
+        const color = COLOR_LUT_U32[val];
         for (let y = fqHeight - h; y < fqHeight; y++) {
           const rowOffset = y * canvasWidth;
           for (let col = x; col < xEnd; col++) {
@@ -257,9 +282,13 @@ export default class Spectrogram {
           }
         }
       }
-    } else if (this.mode === MODE_CONSTANT_Q) {
+    } else if (this.mode === MODE_CONSTANT_Q && this.cqtSize) {
+      if (!this.dataHeap || this.dataHeap.buffer !== this.core.HEAPF32.buffer) {
+        this.dataHeap = new Float32Array(this.core.HEAPF32.buffer, this.dataPtr, this.cqtSize);
+      }
+      const dataHeap = this.dataHeap;
       analyserNode.getFloatTimeDomainData(dataHeap);
-      if (!dataHeap.every(n => n === 0)) {
+      if (_hasSignal(dataHeap)) {
         this.core._cqt_calc(this.dataPtr, this.dataPtr);
         this.core._cqt_render_line(this.dataPtr);
         // copy output to pixel buffers
