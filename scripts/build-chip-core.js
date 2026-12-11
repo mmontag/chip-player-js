@@ -1,5 +1,6 @@
-const { spawn, execSync } = require('child_process');
+const { spawn, execFileSync, execSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const chalk = require('chalk');
 const paths = require('../config/paths');
 const path = require('path');
@@ -15,6 +16,9 @@ const chipModules = [
     sourceFiles: [
       'src/showcqtbar.c',
     ],
+    // Pre-compile without LTO so -O3 + SIMD128 auto-vectorization isn't
+    // downgraded by the final -Oz -flto link step.
+    compileFlags: ['-O3', '-msimd128', '-ffast-math', '-fno-lto'],
     exportedFunctions: [
       // ---- Visualizer functions: ----
       '_cqt_init',
@@ -404,6 +408,7 @@ const chipModules = [
 ];
 
 const compiler = process.env.EMPP_BIN || 'em++';
+const cCompiler = process.env.EMCC_BIN || 'emcc';
 const jsOutFile = 'src/chip-core.js';
 const wasmOutFile = 'src/chip-core.wasm';
 const wasmDir = paths.appPublic;
@@ -420,12 +425,25 @@ const runtimeMethods = [
   'getValue',
   'setValue',
 ];
+const enabledModules = chipModules.filter(m => m.enabled);
 const exportedFns = [
   '_malloc',
   '_free',
-].concat(...chipModules.filter(m => m.enabled).map(m => m.exportedFunctions));
-const sourceFiles = [].concat(...chipModules.filter(m => m.enabled).map(m => m.sourceFiles));
-const moduleFlags = [].concat(...chipModules.filter(m => m.enabled).map(m => m.flags));
+].concat(...enabledModules.map(m => m.exportedFunctions));
+const tempObjFiles = [];
+const sourceFiles = [].concat(...enabledModules.map(m => {
+  if (!m.compileFlags || !m.compileFlags.length) return m.sourceFiles;
+  return m.sourceFiles.map(src => {
+    const objFile = path.join(os.tmpdir(), `chip-core-${m.name}-${path.basename(src)}.o`);
+    const cc = src.endsWith('.c') ? cCompiler : compiler;
+    const objArgs = [...m.compileFlags, ...m.flags, '-c', src, '-o', objFile];
+    console.log(`Pre-compiling ${src}: ${chalk.blue(cc)} ${chalk.gray(objArgs.join(' '))}`);
+    execFileSync(cc, objArgs, { stdio: 'inherit' });
+    tempObjFiles.push(objFile);
+    return objFile;
+  });
+}));
+const moduleFlags = [].concat(...enabledModules.map(m => m.flags));
 
 const flags = [
   /**
@@ -481,6 +499,9 @@ const preJs = `/*eslint-disable*/`;
 const args = [].concat(flags, sourceFiles);
 const build_proc = spawn(compiler, args, {stdio: 'inherit'});
 build_proc.on('exit', function (code) {
+  for (const objFile of tempObjFiles) {
+    if (fs.existsSync(objFile)) fs.unlinkSync(objFile);
+  }
   if (code === 0) {
     console.log(`Built ${wasmOutFile}.`);
     // Don't use --pre-js because it can get stripped out by closure.
