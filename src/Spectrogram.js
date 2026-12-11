@@ -61,6 +61,7 @@ const colorMap = createSplineScale([
   '#ffffa0',
   '#ffffff',
 ], [0, 255]);
+const COLOR_LUT = Array.from({ length: 256 }, (_, i) => colorMap(i));
 const _debug = window.location.search.indexOf('debug=true') !== -1;
 let _aWeightingLUT;
 let _calcTime = 0;
@@ -207,8 +208,9 @@ export default class Spectrogram {
     if (this.mode === MODE_LINEAR) {
       analyserNode.getByteFrequencyData(data);
       for (let x = 0; x < bins && x < canvasWidth; ++x) {
-        const style = colorMap(data[x]);
-        const h =     data[x] * hCoeff | 0;
+        const val = data[x];
+        const style = COLOR_LUT[val];
+        const h =     val * hCoeff | 0;
         freqCtx.fillStyle = style;
         freqCtx.fillRect(x, fqHeight - h, 1, h);
         if (shift > 0) {
@@ -222,8 +224,9 @@ export default class Spectrogram {
       for (let i = 0; i < bins; i++) {
         const x =        (Math.log(i + 1) / logmax) * canvasWidth | 0;
         const binWidth = (Math.log(i + 2) / logmax) * canvasWidth - x | 0;
-        const h =        (data[i] * hCoeff) | 0;
-        const style =    colorMap(data[i] || 0);
+        const val =      data[i] || 0;
+        const h =        (val * hCoeff) | 0;
+        const style =    COLOR_LUT[val];
         freqCtx.fillStyle = style;
         freqCtx.fillRect(x, fqHeight - h, binWidth, h);
         if (shift > 0) {
@@ -239,9 +242,10 @@ export default class Spectrogram {
         // copy output to canvas
         for (let x = 0; x < canvasWidth; x++) {
           const weighting = this.weighting === WEIGHTING_A ? _aWeightingLUT[x] : 1;
-          const val = 255 * weighting * dataHeap[x] | 0; //this.core.getValue(this.cqtOutput + x * 4, 'float') | 0;
+          const raw = 255 * weighting * dataHeap[x] | 0;
+          const val = raw < 0 ? 0 : raw > 255 ? 255 : raw;
           const h = val * hCoeff | 0;
-          const style = colorMap(val);
+          const style = COLOR_LUT[val];
           freqCtx.fillStyle = style;
           freqCtx.fillRect(x, fqHeight - h, 1, h);
           if (shift > 0) {
