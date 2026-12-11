@@ -34,14 +34,19 @@ const createSplineScale = (hexColors, domain = [0, 255]) => {
     const p2 = points[Math.min(points.length - 1, i + 1)];
     const p3 = points[Math.min(points.length - 1, i + 2)];
 
-    const rgb = [0, 1, 2].map(channel => {
+    return [0, 1, 2].map(channel => {
       const v = interpolate(localT, p0[channel], p1[channel], p2[channel], p3[channel]);
       return Math.round(Math.max(0, Math.min(255, v)));
     });
-
-    return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
   };
 };
+
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+const packRGBA = (r, g, b, a = 255) => (
+  IS_LITTLE_ENDIAN
+    ? ((a << 24) | (b << 16) | (g << 8) | r) >>> 0
+    : ((r << 24) | (g << 16) | (b << 8) | a) >>> 0
+);
 
 const MODE_LINEAR = 0;
 const MODE_LOG = 1;
@@ -61,7 +66,12 @@ const colorMap = createSplineScale([
   '#ffffa0',
   '#ffffff',
 ], [0, 255]);
-const COLOR_LUT = Array.from({ length: 256 }, (_, i) => colorMap(i));
+const COLOR_LUT_U32 = Uint32Array.from({ length: 256 }, (_, i) => {
+  const [r, g, b] = colorMap(i);
+  return packRGBA(r, g, b, 255);
+});
+const BLACK_U32 = packRGBA(0, 0, 0, 255);
+const SPEC_BG_U32 = packRGBA(0, 0, 0x33, 255);
 const _debug = window.location.search.indexOf('debug=true') !== -1;
 let _aWeightingLUT;
 let _calcTime = 0;
@@ -120,16 +130,21 @@ export default class Spectrogram {
 
     this.freqCanvas = freqCanvas;
     this.specCanvas = specCanvas;
-    this.tempCanvas = document.createElement('canvas');
-    this.tempCanvas.width = this.specCanvas.width;
-    this.tempCanvas.height = this.specCanvas.height;
+    this.lineCanvas = document.createElement('canvas');
+    this.lineCanvas.width = this.specCanvas.width;
+    this.lineCanvas.height = 1;
 
     this.freqCtx = this.freqCanvas.getContext('2d', {alpha: false});
     this.specCtx = this.specCanvas.getContext('2d', {alpha: false});
-    this.tempCtx = this.tempCanvas.getContext('2d', {alpha: false});
+    this.specCtx.imageSmoothingEnabled = false;
+    this.lineCtx = this.lineCanvas.getContext('2d', {alpha: false});
+
+    this.freqImageData = this.freqCtx.createImageData(this.freqCanvas.width, this.freqCanvas.height);
+    this.freqU32 = new Uint32Array(this.freqImageData.data.buffer);
+    this.lineImageData = this.lineCtx.createImageData(this.lineCanvas.width, 1);
+    this.lineU32 = new Uint32Array(this.lineImageData.data.buffer);
 
     this.pianoKeysImage = pianoKeysImage;
-    this.lastData = [];
   }
 
   setPaused(paused) {
@@ -192,30 +207,30 @@ export default class Spectrogram {
     const hCoeff = fqHeight / 256.0;
     const data = this.byteFrequencyData;
     const analyserNode = this.analyserNode;
-    const freqCtx = this.freqCtx;
-    //const specCtx = this.specCtx;
-    const tempCtx = this.tempCtx;
-    freqCtx.fillStyle = 'black';
-    freqCtx.fillRect(0, 0, this.freqCanvas.width, this.freqCanvas.height);
+    const freqU32 = this.freqU32;
+    const lineU32 = this.lineU32;
+
+    freqU32.fill(BLACK_U32);
     if (shift > 0) {
-      tempCtx.fillStyle = '#000033';
-      tempCtx.fillRect(0, 0, this.tempCanvas.width, shift);
+      lineU32.fill(SPEC_BG_U32);
     }
+
     const _start = performance.now();
     const dataHeap = new Float32Array(this.core.HEAPF32.buffer, this.dataPtr, this.cqtSize);
     const bins = this.fftSize / 2;
 
     if (this.mode === MODE_LINEAR) {
       analyserNode.getByteFrequencyData(data);
-      for (let x = 0; x < bins && x < canvasWidth; ++x) {
+      const limit = bins < canvasWidth ? bins : canvasWidth;
+      for (let x = 0; x < limit; ++x) {
         const val = data[x];
-        const style = COLOR_LUT[val];
-        const h =     val * hCoeff | 0;
-        freqCtx.fillStyle = style;
-        freqCtx.fillRect(x, fqHeight - h, 1, h);
+        const color = COLOR_LUT_U32[val];
+        const h = val * hCoeff | 0;
+        for (let y = fqHeight - h; y < fqHeight; y++) {
+          freqU32[y * canvasWidth + x] = color;
+        }
         if (shift > 0) {
-          tempCtx.fillStyle = style;
-          tempCtx.fillRect(x, 0, 1, shift);
+          lineU32[x] = color;
         }
       }
     } else if (this.mode === MODE_LOG) {
@@ -223,15 +238,23 @@ export default class Spectrogram {
       const logmax = Math.log(bins);
       for (let i = 0; i < bins; i++) {
         const x =        (Math.log(i + 1) / logmax) * canvasWidth | 0;
+        if (x >= canvasWidth) break;
         const binWidth = (Math.log(i + 2) / logmax) * canvasWidth - x | 0;
+        if (binWidth <= 0) continue;
+        const xEnd = x + binWidth < canvasWidth ? x + binWidth : canvasWidth;
         const val =      data[i] || 0;
         const h =        (val * hCoeff) | 0;
-        const style =    COLOR_LUT[val];
-        freqCtx.fillStyle = style;
-        freqCtx.fillRect(x, fqHeight - h, binWidth, h);
+        const color =    COLOR_LUT_U32[val];
+        for (let y = fqHeight - h; y < fqHeight; y++) {
+          const rowOffset = y * canvasWidth;
+          for (let col = x; col < xEnd; col++) {
+            freqU32[rowOffset + col] = color;
+          }
+        }
         if (shift > 0) {
-          tempCtx.fillStyle = style;
-          tempCtx.fillRect(x, 0, binWidth, shift);
+          for (let col = x; col < xEnd; col++) {
+            lineU32[col] = color;
+          }
         }
       }
     } else if (this.mode === MODE_CONSTANT_Q) {
@@ -239,18 +262,19 @@ export default class Spectrogram {
       if (!dataHeap.every(n => n === 0)) {
         this.core._cqt_calc(this.dataPtr, this.dataPtr);
         this.core._cqt_render_line(this.dataPtr);
-        // copy output to canvas
+        // copy output to pixel buffers
+        const useAWeighting = this.weighting === WEIGHTING_A;
         for (let x = 0; x < canvasWidth; x++) {
-          const weighting = this.weighting === WEIGHTING_A ? _aWeightingLUT[x] : 1;
+          const weighting = useAWeighting ? _aWeightingLUT[x] : 1;
           const raw = 255 * weighting * dataHeap[x] | 0;
           const val = raw < 0 ? 0 : raw > 255 ? 255 : raw;
           const h = val * hCoeff | 0;
-          const style = COLOR_LUT[val];
-          freqCtx.fillStyle = style;
-          freqCtx.fillRect(x, fqHeight - h, 1, h);
+          const color = COLOR_LUT_U32[val];
+          for (let y = fqHeight - h; y < fqHeight; y++) {
+            freqU32[y * canvasWidth + x] = color;
+          }
           if (shift > 0) {
-            tempCtx.fillStyle = style;
-            tempCtx.fillRect(x, 0, 1, shift);
+            lineU32[x] = color;
           }
         }
       }
@@ -258,14 +282,24 @@ export default class Spectrogram {
 
     const _middle = performance.now();
 
+    this.freqCtx.putImageData(this.freqImageData, 0, 0);
+
     if (shift > 0) {
-      // translate the transformation matrix. subsequent draws happen in this frame
-      tempCtx.translate(0, shift);
-      // draw the copied image
-      tempCtx.drawImage(this.tempCanvas, 0, 0);
-      // reset the transformation matrix
-      tempCtx.setTransform(1, 0, 0, 1, 0, 0);
-      this.specCtx.drawImage(this.tempCanvas, 0, 0);
+      const specHeight = this.specCanvas.height;
+      const drawHeight = shift < specHeight ? shift : specHeight;
+      this.lineCtx.putImageData(this.lineImageData, 0, 0);
+      if (shift < specHeight) {
+        this.specCtx.drawImage(
+          this.specCanvas,
+          0, 0, canvasWidth, specHeight - shift,
+          0, shift, canvasWidth, specHeight - shift,
+        );
+      }
+      this.specCtx.drawImage(
+        this.lineCanvas,
+        0, 0, canvasWidth, 1,
+        0, 0, canvasWidth, drawHeight,
+      );
     }
 
     const _end = performance.now();
