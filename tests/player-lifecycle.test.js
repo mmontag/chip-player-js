@@ -1457,3 +1457,152 @@ test('MIDIPlayer plays SoundFont MIDI jingles once and matches piano roll durati
   assert.equal(Math.round(player.getDurationMs()), Math.round(parsedAsym.durationMs));
   assert.equal(parsedAsym.notes.filter(n => n.channel === 1).length, 4);
 });
+
+test('estimateMidiInitialGain preserves unity gain for normal MIDIs and attenuates unison/max-vel MIDIs', async () => {
+  const { default: MIDIFile } = await import('../src/players/midi/midi-helpers');
+  const { estimateMidiInitialGain } = await import('../src/players/midi/midi-headroom');
+
+  // 1. Normal moderate MIDI (3-note triad at vel 90, default CC7=100) -> unity gain 1.0
+  const normalBuf = buildFormat1Midi([
+    [
+      [0, 0x90, 60, 90],
+      [0, 0x90, 64, 90],
+      [0, 0x90, 67, 90],
+      [480, 0x80, 60, 0],
+      [0, 0x80, 64, 0],
+      [0, 0x80, 67, 0],
+    ],
+  ]);
+  const normalRes = estimateMidiInitialGain(new MIDIFile(normalBuf).getEvents());
+  assert.equal(normalRes.gain, 1.0);
+  assert.equal(normalRes.maxVoices, 3);
+
+  // 2. Hot unison-stacked MIDI (6 channels playing same pitch at vel 127, CC7=127) -> attenuated < 1.0
+  const hotTracks = [];
+  for (let ch = 0; ch < 6; ch++) {
+    hotTracks.push([
+      [0, 0xb0 + ch, 7, 127],
+      [0, 0x90 + ch, 60, 127],
+      [0, 0x90 + ch, 67, 127],
+      [480, 0x80 + ch, 60, 0],
+      [0, 0x80 + ch, 67, 0],
+    ]);
+  }
+  const hotRes = estimateMidiInitialGain(new MIDIFile(buildFormat1Midi(hotTracks)).getEvents());
+  assert.ok(hotRes.gain < 0.5, `expected hot MIDI gain < 0.5, got ${hotRes.gain}`);
+  assert.ok(hotRes.gain >= 0.2, `expected hot MIDI gain >= 0.2 floor, got ${hotRes.gain}`);
+  assert.equal(hotRes.maxVoices, 12);
+});
+
+test('MIDIPlayer FluidLite peak guard attenuates unclamped float32 peaks with zero overshoot, latches downward, logs, and resets cleanly', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+
+  const bufferSize = 128;
+  const heapF32 = new Float32Array(bufferSize * 2);
+  let nextBlockBuilder = () => heapF32.fill(0);
+
+  const mockCore = {
+    ...createMockMidiCore(),
+    HEAPF32: heapF32,
+    _malloc: () => 0,
+    _tp_render: () => {
+      nextBlockBuilder();
+    },
+    ccall: () => 0,
+  };
+
+  const player = new MIDIPlayer(mockCore, 44100, bufferSize);
+  player.audioNode = { context: { state: 'suspended' } };
+  player.midiFilePlayer.processPlaySynth = () => {
+    nextBlockBuilder();
+    return bufferSize * 2;
+  };
+  player.setParameter('synthengine', 0); // MIDI_ENGINE_LIBFLUIDLITE
+
+  const outL = new Float32Array(bufferSize);
+  const outR = new Float32Array(bufferSize);
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+
+  try {
+    // 1. Quiet block (0.5) passes through untouched at unity gain (1.0)
+    nextBlockBuilder = () => {
+      for (let i = 0; i < bufferSize; i++) {
+        heapF32[i * 2] = 0.5;
+        heapF32[i * 2 + 1] = -0.5;
+      }
+    };
+    player.processAudioInner([outL, outR]);
+    assert.equal(player.fluidAutoGain, 1.0);
+    assert.ok(Math.abs(outL[0] - 0.5) < 1e-6);
+    assert.ok(Math.abs(outR[0] + 0.5) < 1e-6);
+    assert.equal(logs.length, 0);
+
+    // 1b. Negligible overshoot (peak 0.73 -> 0.708 / 0.73 = 0.97 > 0.95) is ignored
+    nextBlockBuilder = () => {
+      for (let i = 0; i < bufferSize; i++) {
+        heapF32[i * 2] = 0.73;
+        heapF32[i * 2 + 1] = -0.73;
+      }
+    };
+    player.processAudioInner([outL, outR]);
+    assert.equal(player.fluidAutoGain, 1.0);
+    assert.ok(Math.abs(outL[0] - 0.73) < 1e-6);
+    assert.equal(logs.length, 0);
+
+    // 2. Hot block peaking at 2.5 starting at frame 80 triggers peak guard with zero overshoot (> 0.708 / -3 dBFS)
+    nextBlockBuilder = () => {
+      for (let i = 0; i < bufferSize; i++) {
+        const val = i < 80 ? 0.4 : 2.5;
+        heapF32[i * 2] = val;
+        heapF32[i * 2 + 1] = -val;
+      }
+    };
+    player.processAudioInner([outL, outR]);
+    const expectedGain = 0.708 / 2.5;
+    assert.ok(Math.abs(player.fluidAutoGain - expectedGain) < 1e-6);
+    for (let i = 0; i < bufferSize; i++) {
+      assert.ok(Math.abs(outL[i]) <= 0.7081, `overshoot L at ${i}: ${outL[i]}`);
+      assert.ok(Math.abs(outR[i]) <= 0.7081, `overshoot R at ${i}: ${outR[i]}`);
+    }
+    // Ramp starts at frame 16 (80 - 64) so frame 0 still uses prevGain (1.0) and frame 80 uses expectedGain
+    assert.ok(Math.abs(outL[0] - 0.4) < 1e-6);
+    assert.ok(Math.abs(outL[80] - 0.708) < 1e-5);
+    assert.ok(logs.some(msg => msg.includes('peak guard attenuated FluidLite')), 'expected console log on peak guard trigger');
+
+    // 3. Subsequent quiet block stays latched at expectedGain (no AGC pumping back up)
+    nextBlockBuilder = () => {
+      for (let i = 0; i < bufferSize; i++) {
+        heapF32[i * 2] = 0.5;
+        heapF32[i * 2 + 1] = 0.5;
+      }
+    };
+    player.processAudioInner([outL, outR]);
+    assert.ok(Math.abs(player.fluidAutoGain - expectedGain) < 1e-6);
+    assert.ok(Math.abs(outL[0] - 0.5 * expectedGain) < 1e-5);
+
+    // 4. Switching SoundFont resets fluidAutoGain back to predictedFluidGain
+    player.predictedFluidGain = 0.75;
+    player._loadSoundfont('/soundfonts/generaluser.sf2');
+    assert.equal(player.fluidAutoGain, 0.75);
+
+    // 5. OPL3 (synthengine = 1) bypasses FluidLite peak guard
+    player.setParameter('synthengine', 1);
+    nextBlockBuilder = () => {
+      for (let i = 0; i < bufferSize; i++) {
+        heapF32[i * 2] = 1.5;
+        heapF32[i * 2 + 1] = -1.5;
+      }
+    };
+    player.processAudioInner([outL, outR]);
+    assert.ok(Math.abs(outL[0] - 1.5) < 1e-6);
+
+    // 6. stop() resets predictedFluidGain and fluidAutoGain back to 1.0
+    player.stop();
+    assert.equal(player.predictedFluidGain, 1.0);
+    assert.equal(player.fluidAutoGain, 1.0);
+  } finally {
+    console.log = origLog;
+  }
+});
