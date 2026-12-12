@@ -197,38 +197,47 @@ extern void tp_init(int sampleRate) {
 }
 
 extern void tp_unload_soundfont() {
-  if (fluid_synth_sfcount(g_FluidSynth) > 0) {
-    g_currentSoundfontFileHash[0] = '\0';
+  g_currentSoundfontFileHash[0] = '\0';
+  int numChannels = fluid_synth_count_midi_channels(g_FluidSynth);
+  for (int i = 0; i < numChannels; i++) {
+    fluid_synth_all_sounds_off(g_FluidSynth, i);
+  }
+  while (fluid_synth_sfcount(g_FluidSynth) > 0) {
     fluid_sfont_t *sfont = fluid_synth_get_sfont(g_FluidSynth, 0);
-    fluid_synth_remove_sfont(g_FluidSynth, sfont);
-    // Causes a crash related to pthreads in Emscripten.
-    // fluid_synth_sfunload(g_FluidSynth, (unsigned)g_SoundFontID, 1);
+    fluid_synth_sfunload(g_FluidSynth, sfont->id, 0);
   }
 }
 
 extern int tp_load_soundfont(const char *filename) {
   if (!filename) return -1;
 
-  // Avoid loading the same soundfont again (quick hack)
+  // Avoid loading the same soundfont again
   char newFileHash[512];
   struct stat filestat;
   memset(&filestat, 0, sizeof(filestat));
-  if (stat(filename, &filestat) != 0) {
-    filestat.st_ctime = 0;
-  }
-  snprintf(newFileHash, sizeof(newFileHash), "%s-%ld", filename, (long)filestat.st_ctime);
-
-  if (strncmp(newFileHash, g_currentSoundfontFileHash, sizeof(g_currentSoundfontFileHash)) != 0) {
-    tp_unload_soundfont();
-    strncpy(g_currentSoundfontFileHash, newFileHash, sizeof(g_currentSoundfontFileHash) - 1);
-    g_currentSoundfontFileHash[sizeof(g_currentSoundfontFileHash) - 1] = '\0';
-    return fluid_synth_sfload(g_FluidSynth, filename, 1);
+  if (stat(filename, &filestat) == 0) {
+    snprintf(newFileHash, sizeof(newFileHash), "%s-%lld-%lld",
+             filename, (long long)filestat.st_size, (long long)filestat.st_mtime);
   } else {
+    snprintf(newFileHash, sizeof(newFileHash), "%s-missing", filename);
+  }
+
+  if (fluid_synth_sfcount(g_FluidSynth) > 0 &&
+      strncmp(newFileHash, g_currentSoundfontFileHash, sizeof(g_currentSoundfontFileHash)) == 0) {
     return fluid_synth_get_sfont(g_FluidSynth, 0)->id;
   }
+
+  tp_unload_soundfont();
+  int sfontId = fluid_synth_sfload(g_FluidSynth, filename, 1);
+  if (sfontId != -1) {
+    strncpy(g_currentSoundfontFileHash, newFileHash, sizeof(g_currentSoundfontFileHash) - 1);
+    g_currentSoundfontFileHash[sizeof(g_currentSoundfontFileHash) - 1] = '\0';
+  }
+  return sfontId;
 }
 
 extern int tp_add_soundfont(const char *filename) {
+  g_currentSoundfontFileHash[0] = '\0';
   return fluid_synth_sfload(g_FluidSynth, filename, 1);
 }
 
