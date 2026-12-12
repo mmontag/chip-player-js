@@ -24,6 +24,7 @@ const MIDI_STRATEGY_MAP = [
   { pattern: /^Classical MIDI\//i, strategy: 'filepath' },
   { pattern: /^Battle of the Bits\//i, strategy: 'filepath' },
   { pattern: /^MIDI Datasets\//i, strategy: 'filepath' },
+  { pattern: /^Mobile Ringtones\//i, strategy: 'filepath' },
 
   // Purpose-built strategy for VGMusic (sidecar index.html parsing)
   { pattern: /^vgmusic\.com MIDI\//i, strategy: 'vgmusic' },
@@ -466,6 +467,17 @@ function guessMetadataFromPath(relPath) {
   } else if (rootDir === 'vgmusic.com MIDI') {
     if (parts.length >= 2 && !parts[1].startsWith('-')) system = parts[1];
     if (parts.length >= 3) game = parts[2];
+  } else if (rootDir === 'Mobile Ringtones') {
+    if (parts.length >= 3 && parts[1].startsWith('-')) {
+      // Special category like "- Misc -/Beatnik (miniBAE)/Track.mid"
+      if (parts.length >= 4) artist = parts[2].trim();
+    } else if (parts.length >= 3) {
+      // Manufacturer root or featured model subfolder:
+      // "Mobile Ringtones/Nokia/Track.mid" -> artist: Nokia
+      // "Mobile Ringtones/Nokia/3510 Series (...)/Track.mid" -> artist: Nokia, game: 3510 Series (...)
+      artist = parts[1].trim();
+      if (parts.length >= 4) game = parts[2].trim();
+    }
   } else {
     // Generic fallback for any other collections
     if (candidateDirs.length > 0) {
