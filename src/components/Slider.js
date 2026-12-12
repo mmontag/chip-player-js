@@ -86,6 +86,8 @@ export default class Slider extends PureComponent {
 
     if (shouldCommit) {
       this.props.onChange(finalPos);
+    } else {
+      this.props.onDrag(null);
     }
   }
 
