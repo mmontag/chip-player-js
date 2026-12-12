@@ -229,11 +229,14 @@ export default class MIDIPlayer extends Player {
     this.auditionChannel = 15;
     this.predictedFluidGain = 1.0;
     this.fluidAutoGain = 1.0;
+    this.soundfontLoadSeq = 0;
   }
 
   handleFileSystemReady() {
     const soundfontParam = this.paramDefs.find(paramDef => paramDef.id === 'soundfont');
-    this.setParameter(soundfontParam.id, soundfontParam.defaultValue);
+    if (!this.getParameter('soundfont')) {
+      this.setParameter(soundfontParam.id, soundfontParam.defaultValue);
+    }
     this.updateSoundfontParamDefs();
   }
 
@@ -451,21 +454,21 @@ export default class MIDIPlayer extends Player {
     this.ensureWebMidiInitialized();
     this.metadata = this.metadataFromFilepath(filepath);
 
-    this.resolveParamValues(persistedSettings);
     this.setTempo(persistedSettings.tempo || 1);
-    const newTransientParams = {};
+    const transientParams = {};
 
     // Transient params: synthengine, opl3bank, soundfont.
-    if (this.getParameter('autoengine')) {
-      newTransientParams['synthengine'] = this.getSynthengineBasedOnFilename(filepath);
+    if (this.resolveParamValue('autoengine', undefined, persistedSettings)) {
+      transientParams['synthengine'] = this.getSynthengineBasedOnFilename(filepath);
       const opl3Bank = this.getOpl3bankBasedOnFilename(filepath);
       if (opl3Bank != null) {
-        newTransientParams['opl3bank'] = opl3Bank;
+        transientParams['opl3bank'] = opl3Bank;
       }
     }
 
     // Load custom Soundfont if present in the metadata response.
-    if (this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
+    const synthEngine = this.resolveParamValue('synthengine', transientParams['synthengine'], persistedSettings);
+    if (synthEngine === MIDI_ENGINE_LIBFLUIDLITE) {
       let useMelodicChannel10 = false;
       const { soundfont: soundfontUrl } = await this.fetchCatalogMetadata(filepath, loadSignal);
       if (loadSignal.aborted) return;
@@ -476,7 +479,7 @@ export default class MIDIPlayer extends Player {
         } catch {}
         const soundfontBasename = pathe.basename(decodedPath);
         const sf2Path = `user/${soundfontBasename}`;
-        newTransientParams['soundfont'] = sf2Path;
+        transientParams['soundfont'] = sf2Path;
         if (this.getParameter('soundfont') !== sf2Path) {
           await ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, soundfontUrl, loadSignal);
           if (loadSignal.aborted) return;
@@ -499,13 +502,7 @@ export default class MIDIPlayer extends Player {
       core._tp_set_ch10_melodic(useMelodicChannel10);
     }
 
-    // Apply transient params. Avoid thrashing of params that haven't changed.
-    Object.keys(this.params)
-      .forEach(key => {
-        if (newTransientParams[key] !== this.transientParams[key]) {
-          this.setTransientParameter(key, newTransientParams[key]);
-        }
-      });
+    this.resolveParamValues(persistedSettings, transientParams);
 
     const midiFile = new MIDIFile(data);
     // Disabled: 1x per-track CC 102/103 loop unrolling is handled inside MIDIFile.getEvents()
@@ -845,11 +842,15 @@ export default class MIDIPlayer extends Player {
           }
         }
         break;
-      case 'soundfont':
+      case 'soundfont': {
         const url = `${SOUNDFONT_URL_PATH}/${value}`;
+        const seq = ++this.soundfontLoadSeq;
         ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${value}`, url)
-          .then(filename => this._loadSoundfont(filename));
+          .then(filename => {
+            if (seq === this.soundfontLoadSeq) this._loadSoundfont(filename);
+          });
         break;
+      }
       case 'reverb':
         // TODO: call fluidsynth directly from JS, similar to chorus
         value = parseFloat(value);

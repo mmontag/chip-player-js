@@ -332,15 +332,26 @@ export default class Player extends EventEmitter {
     return this.getParamDefault(paramId);
   }
 
-  resolveParamValues(persistedSettings) {
+  resolveParamValues(persistedSettings, transientValues = {}) {
     for (const paramDef of this.paramDefs) {
       const paramId = paramDef.id;
-      const resolvedValue = this.resolveParamValue(paramId, undefined, persistedSettings);
+      const transientValue = transientValues[paramId];
+      const isTransient = transientValue !== undefined && transientValue !== null;
+      const resolvedValue = this.resolveParamValue(paramId, transientValue, persistedSettings);
+      if (resolvedValue === undefined) continue;
       // Reloading the soundfont is expensive.
-      if (paramId === 'soundfont' && this.getParameter(paramId) === resolvedValue) continue;
-      if (resolvedValue !== undefined) {
-        this.setParameter(paramId, resolvedValue);
+      if (paramId === 'soundfont' && this.getParameter(paramId) === resolvedValue) {
+        if (this.transientParams) {
+          if (isTransient) {
+            this.transientParams[paramId] = resolvedValue;
+          } else {
+            delete this.transientParams[paramId];
+            this.params[paramId] = resolvedValue;
+          }
+        }
+        continue;
       }
+      this.setParameter(paramId, resolvedValue, isTransient);
     }
   }
 
