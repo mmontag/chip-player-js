@@ -122,6 +122,7 @@
     "deploy-lite": "npm run build-lite; gh-pages -d build",
     "fixvgm": "node $NODE_DEBUG_OPTION scripts/fixvgm.js",
     "build:sitemap": "node scripts/build-sitemap.js",
+    "build:ringtones": "node scripts/build-ringtones.js",
     "mirror:modarchive": "node scripts/mirror-modarchive.js",
     "mirror:modland": "node scripts/mirror-modland.js",
     "import:external": "node scripts/import-external.js",
