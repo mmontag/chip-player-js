@@ -2,6 +2,7 @@ import autoBind from 'auto-bind';
 import debounce from 'lodash/debounce';
 import pathe from 'pathe';
 import MIDIFile from './midi/midi-helpers';
+import { estimateMidiInitialGain } from './midi/midi-headroom';
 import MIDIFilePlayer from './MIDIFilePlayer';
 import Player from './Player';
 import { SOUNDFONTS, SOUNDFONT_MOUNTPOINT, SOUNDFONT_URL_PATH } from '../config';
@@ -33,6 +34,12 @@ const fileExtensions = [
 const MIDI_ENGINE_LIBFLUIDLITE = 0; // g_Synths[0] = fluidSynth;
 const MIDI_ENGINE_LIBADLMIDI = 1;   // g_Synths[1] = adlSynth;
 const MIDI_ENGINE_WEBMIDI = 2;
+
+// Pre-clipping float32 peak guard for libFluidLite (which renders unclamped floats)
+const FLUID_PEAK_CEILING = 0.708;     // -3.0 dBFS ceiling for inter-sample peak headroom
+const FLUID_MIN_AUTO_GAIN = 0.1;      // -20 dB attenuation floor
+const FLUID_MAX_ACTIVE_GAIN = 0.95;   // Ignore negligible attenuation (> 0.95x / < 0.45 dB)
+const FLUID_RAMP_MAX_SAMPLES = 64;    // ~1.5 ms click-free intra-block gain ramp
 
 export default class MIDIPlayer extends Player {
   paramDefs = [
@@ -220,6 +227,8 @@ export default class MIDIPlayer extends Player {
     this.auditionTailTimeout = null;
     this._wasStoppedBeforeAudition = false;
     this.auditionChannel = 15;
+    this.predictedFluidGain = 1.0;
+    this.fluidAutoGain = 1.0;
   }
 
   handleFileSystemReady() {
@@ -241,14 +250,124 @@ export default class MIDIPlayer extends Player {
       }
     } else {
       if (this.midiFilePlayer.processPlaySynth(this.buffer, this.bufferSize)) {
-        for (let ch = 0; ch < channels.length; ch++) {
-          for (let i = 0; i < this.bufferSize; i++) {
-            channels[ch][i] = core.getValue(
-              this.buffer +    // Interleaved channel format
-              i * 4 * 2 +      // frame offset   * bytes per sample * num channels +
-              ch * 4,          // channel offset * bytes per sample
-              'float'
+        const bufferSize = this.bufferSize;
+        const heapF32 = core.HEAPF32;
+        const baseIdx = this.buffer >> 2;
+        const useFluidGuard = this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE;
+        const leftOut = channels[0];
+        const rightOut = channels[1];
+
+        if (useFluidGuard && leftOut && rightOut) {
+          const prevGain = this.fluidAutoGain;
+          let blockPeak = 0;
+          let firstExceedIdx = -1;
+
+          if (heapF32) {
+            for (let i = 0; i < bufferSize; i++) {
+              const offset = baseIdx + (i << 1);
+              const lAbs = Math.abs(heapF32[offset]);
+              const rAbs = Math.abs(heapF32[offset + 1]);
+              const framePeak = lAbs > rAbs ? lAbs : rAbs;
+              if (framePeak > blockPeak) blockPeak = framePeak;
+              if (firstExceedIdx === -1 && framePeak * prevGain > FLUID_PEAK_CEILING) {
+                firstExceedIdx = i;
+              }
+            }
+          } else {
+            for (let i = 0; i < bufferSize; i++) {
+              const byteOff = this.buffer + (i << 3);
+              const lAbs = Math.abs(core.getValue(byteOff, 'float'));
+              const rAbs = Math.abs(core.getValue(byteOff + 4, 'float'));
+              const framePeak = lAbs > rAbs ? lAbs : rAbs;
+              if (framePeak > blockPeak) blockPeak = framePeak;
+              if (firstExceedIdx === -1 && framePeak * prevGain > FLUID_PEAK_CEILING) {
+                firstExceedIdx = i;
+              }
+            }
+          }
+
+          const targetGain = (firstExceedIdx !== -1 && blockPeak > 0)
+            ? Math.max(FLUID_MIN_AUTO_GAIN, FLUID_PEAK_CEILING / blockPeak)
+            : prevGain;
+          const shouldAttenuate = firstExceedIdx !== -1 && targetGain <= FLUID_MAX_ACTIVE_GAIN && targetGain < prevGain;
+
+          if (shouldAttenuate) {
+            const nextGain = targetGain;
+            const rampStart = Math.max(0, firstExceedIdx - FLUID_RAMP_MAX_SAMPLES);
+            const rampLen = firstExceedIdx - rampStart;
+
+            if (heapF32) {
+              for (let i = 0; i < bufferSize; i++) {
+                let g = nextGain;
+                if (i < rampStart) {
+                  g = prevGain;
+                } else if (i < firstExceedIdx && rampLen > 0) {
+                  g = prevGain + (nextGain - prevGain) * ((i - rampStart) / rampLen);
+                }
+                const offset = baseIdx + (i << 1);
+                leftOut[i] = heapF32[offset] * g;
+                rightOut[i] = heapF32[offset + 1] * g;
+              }
+            } else {
+              for (let i = 0; i < bufferSize; i++) {
+                let g = nextGain;
+                if (i < rampStart) {
+                  g = prevGain;
+                } else if (i < firstExceedIdx && rampLen > 0) {
+                  g = prevGain + (nextGain - prevGain) * ((i - rampStart) / rampLen);
+                }
+                const byteOff = this.buffer + (i << 3);
+                leftOut[i] = core.getValue(byteOff, 'float') * g;
+                rightOut[i] = core.getValue(byteOff + 4, 'float') * g;
+              }
+            }
+
+            this.fluidAutoGain = nextGain;
+            const db = (20 * Math.log10(nextGain)).toFixed(1);
+            console.log(
+              'MIDIPlayer: peak guard attenuated FluidLite to %sx (%s dB) [peak=%s].',
+              nextGain.toFixed(2),
+              db,
+              blockPeak.toFixed(2),
             );
+          } else if (heapF32) {
+            if (prevGain === 1.0) {
+              for (let i = 0; i < bufferSize; i++) {
+                const offset = baseIdx + (i << 1);
+                leftOut[i] = heapF32[offset];
+                rightOut[i] = heapF32[offset + 1];
+              }
+            } else {
+              for (let i = 0; i < bufferSize; i++) {
+                const offset = baseIdx + (i << 1);
+                leftOut[i] = heapF32[offset] * prevGain;
+                rightOut[i] = heapF32[offset + 1] * prevGain;
+              }
+            }
+          } else {
+            for (let i = 0; i < bufferSize; i++) {
+              const byteOff = this.buffer + (i << 3);
+              leftOut[i] = core.getValue(byteOff, 'float') * prevGain;
+              rightOut[i] = core.getValue(byteOff + 4, 'float') * prevGain;
+            }
+          }
+        } else if (heapF32) {
+          for (let ch = 0; ch < channels.length; ch++) {
+            const out = channels[ch];
+            for (let i = 0; i < bufferSize; i++) {
+              out[i] = heapF32[baseIdx + (i << 1) + ch];
+            }
+          }
+        } else {
+          for (let ch = 0; ch < channels.length; ch++) {
+            for (let i = 0; i < bufferSize; i++) {
+              channels[ch][i] = core.getValue(
+                this.buffer +    // Interleaved channel format
+                i * 4 * 2 +      // frame offset   * bytes per sample * num channels +
+                ch * 4,          // channel offset * bytes per sample
+                'float'
+              );
+            }
           }
         }
       } else {
@@ -393,6 +512,20 @@ export default class MIDIPlayer extends Player {
     // so playback and the piano roll visualizer stay in sync and non-looping jingles play once.
     const useTrackLoops = false;
     this.midiFilePlayer.load(midiFile, useTrackLoops);
+    const headroom = estimateMidiInitialGain(this.midiFilePlayer.events);
+    this.predictedFluidGain = headroom.gain;
+    this.fluidAutoGain = headroom.gain;
+    if (headroom.gain < 1.0 && this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
+      const db = (20 * Math.log10(headroom.gain)).toFixed(1);
+      console.log(
+        'MIDIPlayer: predictive headroom attenuated FluidLite to %sx (%s dB) [p99=%s, peak=%s, voices=%d].',
+        headroom.gain.toFixed(2),
+        db,
+        headroom.p99Drive.toFixed(2),
+        headroom.peakDrive.toFixed(2),
+        headroom.maxVoices,
+      );
+    }
     this.midiFilePlayer.play();
 
     this.resume();
@@ -463,6 +596,8 @@ export default class MIDIPlayer extends Player {
     }
     this.activeAuditionPitches = [];
     this._wasStoppedBeforeAudition = false;
+    this.predictedFluidGain = 1.0;
+    this.fluidAutoGain = 1.0;
     if (this.midiFilePlayer) {
       this.midiFilePlayer.isAuditioning = false;
       this.midiFilePlayer.stop();
@@ -498,6 +633,7 @@ export default class MIDIPlayer extends Player {
     if (this.stopped) {
       this._wasStoppedBeforeAudition = true;
       this.stopped = false;
+      this.fluidAutoGain = 1.0;
     }
     if (this.midiFilePlayer) {
       this.midiFilePlayer.isAuditioning = true;
@@ -704,6 +840,9 @@ export default class MIDIPlayer extends Player {
         } else {
           this.midiFilePlayer.setUseWebMIDI(false);
           core._tp_set_synth_engine(value);
+          if (value === MIDI_ENGINE_LIBFLUIDLITE) {
+            this.fluidAutoGain = this.predictedFluidGain;
+          }
         }
         break;
       case 'soundfont':
@@ -757,6 +896,7 @@ export default class MIDIPlayer extends Player {
     console.log('Loading soundfont %s...', filename);
     this.muteAudioDuringCall(this.audioNode, () => {
       const err = core.ccall('tp_load_soundfont', 'number', ['string'], [filename]);
+      this.fluidAutoGain = this.predictedFluidGain;
       if (err !== -1) console.log('Loaded soundfont.');
     });
   }
