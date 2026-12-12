@@ -27,6 +27,7 @@ export default class PianoRollEngine {
     this.voiceMask = null; // array of booleans if controlled externally by Settings
 
     this.animFrameId = null;
+    this.scrubPositionMs = null;
     this.lastFrameTime = 0;
     this.lastRawPos = -1;
     this.smoothPos = 0;
@@ -59,6 +60,7 @@ export default class PianoRollEngine {
       this.maxNoteDurationMs = parsedMidi.maxNoteDurationMs || 30000;
     }
     this.chordIntegrator.reset();
+    this.scrubPositionMs = null;
     this.lastFrameTime = 0;
     this.lastRawPos = -1;
     this.smoothPos = 0;
@@ -130,8 +132,21 @@ export default class PianoRollEngine {
     this.lastFrameTime = 0;
   }
 
+  setScrubPositionMs(ms) {
+    const nextPos = typeof ms === 'number' ? Math.max(0, ms) : null;
+    if (nextPos === this.scrubPositionMs) return;
+    this.scrubPositionMs = nextPos;
+    if (nextPos === null) {
+      this.lastFrameTime = 0;
+      this.lastRawPos = -1;
+      this.chordIntegrator.reset();
+    }
+    if (this.animFrameId === null) this.render();
+  }
+
   destroy() {
     this.stop();
+    this.scrubPositionMs = null;
     this.keyboardCanvas = null;
     this.keyboardGeometry = null;
     this.keyboardCacheKey = '';
@@ -167,10 +182,14 @@ export default class PianoRollEngine {
   }
 
   getSmoothPositionMs(timestamp) {
+    const latencyOffset = this.getAudioLatencyMs();
+    if (this.scrubPositionMs !== null) {
+      return Math.max(0, this.scrubPositionMs - latencyOffset);
+    }
+
     const rawPos = Math.max(0, this.getCurrentPositionMs() || 0);
     const now = (typeof timestamp === 'number' && timestamp > 0) ? timestamp : performance.now();
     const speed = (this.getPlaybackRate ? this.getPlaybackRate() : 1.0) || 1.0;
-    const latencyOffset = this.getAudioLatencyMs();
     const isStopped = this.isPaused || (this.getIsPlaying && !this.getIsPlaying());
 
     if (isStopped || this.lastFrameTime === 0) {
@@ -1083,6 +1102,9 @@ export default class PianoRollEngine {
 
     // 5. Harmonic Analysis (Chord Detection with Leaky Integrator)
     if (config.SHOW_HARMONIC_ANALYSIS !== false) {
+      if (this.scrubPositionMs !== null) {
+        this.chordIntegrator.reset();
+      }
       const detected = this.chordIntegrator.update(soundingNotes, currentTimeMs, config);
       if (detected !== this.currentChord) {
         this.currentChord = detected;

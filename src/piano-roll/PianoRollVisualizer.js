@@ -225,6 +225,10 @@ export default class PianoRollVisualizer extends PureComponent {
     }
   }
 
+  setScrubPositionMs(ms) {
+    this.engine?.setScrubPositionMs(ms);
+  }
+
   loadMidi(buffer) {
     if (!buffer) {
       this.currentBuffer = null;
