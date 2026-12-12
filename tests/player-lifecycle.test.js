@@ -1606,3 +1606,130 @@ test('MIDIPlayer FluidLite peak guard attenuates unclamped float32 peaks with ze
     console.log = origLog;
   }
 });
+
+test('MIDIPlayer loads custom SoundFonts once across consecutive tracks without bouncing to default', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const existingFiles = new Set(['/soundfonts/gmgsx-plus.sf2']);
+  const loadedSoundfonts = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+
+  try {
+    const baseCore = createMockMidiCore();
+    const core = {
+      ...baseCore,
+      FS: {
+        ...baseCore.FS,
+        mkdirTree() {},
+        readdir: () => [...existingFiles]
+          .filter(p => p.startsWith('/soundfonts/user/'))
+          .map(p => p.slice('/soundfonts/user/'.length)),
+        analyzePath: (p) => ({ exists: p === '/soundfonts/user/' || existingFiles.has(p) }),
+        writeFile: (p) => existingFiles.add(p),
+        syncfs(_populate, cb) { cb(null); },
+      },
+      _tp_set_ch10_melodic() {},
+      ccall: (name, _ret, _types, args) => {
+        if (name === 'tp_load_soundfont') loadedSoundfonts.push(args[0]);
+        return 1;
+      },
+    };
+
+    const player = new MIDIPlayer(core, 44100, 256);
+    player.audioNode = { context: { state: 'suspended' } };
+    const defaultSf2 = player.getParamDefault('soundfont');
+    existingFiles.add(`/soundfonts/${defaultSf2}`);
+    player.handleFileSystemReady();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(loadedSoundfonts, [`/soundfonts/${defaultSf2}`]);
+    loadedSoundfonts.length = 0;
+
+    const midiBuf = buildFormat1Midi([[[0, 0x90, 60, 100], [480, 0x80, 60, 0]]]);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+
+    // Track 1 in Nokia 3510 folder: loads custom bank once
+    player.fetchCatalogMetadata = async () => ({ soundfont: 'http://localhost:8080/catalog/Mobile%20Ringtones/Nokia/3510/3510.sf2' });
+    await player.loadData(midiBuf, 'Mobile Ringtones/Nokia/3510/Track1.mid', {});
+    await flush();
+    assert.deepEqual(loadedSoundfonts, ['/soundfonts/user/3510.sf2']);
+    assert.equal(player.getParameter('soundfont'), 'user/3510.sf2');
+
+    // Track 2 & 3 in same folder: zero additional SoundFont loads (no bounce to default)
+    await player.loadData(midiBuf, 'Mobile Ringtones/Nokia/3510/Track2.mid', {});
+    await flush();
+    await player.loadData(midiBuf, 'Mobile Ringtones/Nokia/3510/Track3.mid', {});
+    await flush();
+    assert.deepEqual(loadedSoundfonts, ['/soundfonts/user/3510.sf2']);
+
+    // Track 4 in different custom-SF2 folder: transitions directly from 3510.sf2 -> 6230.sf2
+    player.fetchCatalogMetadata = async () => ({ soundfont: 'http://localhost:8080/catalog/Mobile%20Ringtones/Nokia/6230/6230.sf2' });
+    await player.loadData(midiBuf, 'Mobile Ringtones/Nokia/6230/Track4.mid', {});
+    await flush();
+    assert.deepEqual(loadedSoundfonts, ['/soundfonts/user/3510.sf2', '/soundfonts/user/6230.sf2']);
+
+    // Track 5 in regular MIDI folder: restores default SoundFont once
+    player.fetchCatalogMetadata = async () => ({});
+    await player.loadData(midiBuf, 'MIDI/Standard/Track5.mid', {});
+    await flush();
+    assert.deepEqual(loadedSoundfonts, [
+      '/soundfonts/user/3510.sf2',
+      '/soundfonts/user/6230.sf2',
+      `/soundfonts/${defaultSf2}`,
+    ]);
+    assert.equal(player.getParameter('soundfont'), defaultSf2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('MIDIPlayer ignores stale async SoundFont downloads and preserves active SoundFont on late FS ready', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const existingFiles = new Set(['/soundfonts/fast.sf2']);
+  const loadedSoundfonts = [];
+  const pendingFetches = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url) => new Promise(resolve => pendingFetches.push({ url, resolve }));
+
+  try {
+    const baseCore = createMockMidiCore();
+    const core = {
+      ...baseCore,
+      FS: {
+        ...baseCore.FS,
+        mkdirTree() {},
+        readdir: () => [],
+        analyzePath: (p) => ({ exists: existingFiles.has(p) }),
+        writeFile: (p) => existingFiles.add(p),
+        syncfs(_populate, cb) { cb(null); },
+      },
+      ccall: (name, _ret, _types, args) => {
+        if (name === 'tp_load_soundfont') loadedSoundfonts.push(args[0]);
+        return 1;
+      },
+    };
+
+    const player = new MIDIPlayer(core, 44100, 256);
+    player.audioNode = { context: { state: 'suspended' } };
+
+    // Start slow download for slow.sf2, then immediately switch to already-cached fast.sf2
+    player.setParameter('soundfont', 'slow.sf2');
+    player.setParameter('soundfont', 'fast.sf2');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(loadedSoundfonts, ['/soundfonts/fast.sf2']);
+
+    // Late handleFileSystemReady() must not overwrite the already-selected soundfont
+    player.handleFileSystemReady();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(player.getParameter('soundfont'), 'fast.sf2');
+    assert.deepEqual(loadedSoundfonts, ['/soundfonts/fast.sf2']);
+
+    // Resolve slow.sf2 fetch after fast.sf2 is already active -> must be ignored
+    assert.equal(pendingFetches.length, 1);
+    pendingFetches[0].resolve(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(loadedSoundfonts, ['/soundfonts/fast.sf2']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
