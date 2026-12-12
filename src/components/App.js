@@ -91,6 +91,7 @@ class App extends React.Component {
     this.attachMediaKeyHandlers();
     this.contentAreaRef = React.createRef();
     this.listRef = React.createRef(); // react-virtualized List component ref
+    this.visualizerRef = React.createRef();
     this.playContexts = {};
     this.midiPlayer = null; // Need a reference to MIDIPlayer to handle SoundFont loading.
     window.ChipPlayer = this;
@@ -545,6 +546,10 @@ class App extends React.Component {
     } else {
       this.midiPlayer.auditionNoteOff(pitches);
     }
+  }
+
+  handleTimeSliderDrag(scrubPositionMs) {
+    this.visualizerRef.current?.setScrubPositionMs(scrubPositionMs);
   }
 
   handleTimeSliderChange(event) {
@@ -1003,7 +1008,8 @@ class App extends React.Component {
               </div>
             </div>
             {!isMobile.phone && !this.state.loading && !!this.chipCore &&
-              <Visualizer audioCtx={this.audioCtx}
+              <Visualizer ref={this.visualizerRef}
+                          audioCtx={this.audioCtx}
                           sourceNode={this.playerNode}
                           chipCore={this.chipCore}
                           paused={this.state.paused}
@@ -1033,6 +1039,7 @@ class App extends React.Component {
             handleCycleShuffle={this.handleCycleShuffle}
             handleTempoChange={this.handleTempoChange}
             handleTimeSliderChange={this.handleTimeSliderChange}
+            handleTimeSliderDrag={this.handleTimeSliderDrag}
             handleVolumeChange={this.handleVolumeChange}
             imageUrl={imageUrl}
             infoTexts={this.state.infoTexts}

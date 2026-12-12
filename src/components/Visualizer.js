@@ -39,6 +39,7 @@ export default class Visualizer extends PureComponent {
     this.freqCanvasRef = React.createRef();
     this.specCanvasRef = React.createRef();
     this.pianoKeysRef = React.createRef();
+    this.pianoRollRef = React.createRef();
   }
 
   componentDidMount() {
@@ -104,6 +105,11 @@ export default class Visualizer extends PureComponent {
     const speed = parseInt(e.target.value, 10);
     this.setState({ speed: speed });
     this.spectrogram.setSpeed(speed);
+  };
+
+  setScrubPositionMs = (ms) => {
+    if (!this.props.visible && ms !== null) return;
+    this.pianoRollRef.current?.setScrubPositionMs(ms);
   };
 
   getAudioLatencyMs = () => {
@@ -199,6 +205,7 @@ export default class Visualizer extends PureComponent {
         {/* Piano Roll visualizer for MIDI files */}
         {isMidi && (
           <PianoRollVisualizer
+            ref={this.pianoRollRef}
             width={this.props.theaterMode ? '100%' : VIS_WIDTH}
             midiData={this.props.midiData}
             getCurrentPositionMs={this.props.getCurrentPositionMs}

@@ -47,6 +47,7 @@ function AppFooter(props) {
     handleCycleRepeat,
     handleCycleShuffle,
     handleTimeSliderChange,
+    handleTimeSliderDrag,
     handleVolumeChange,
     sequencer,
     toggleInfo,
@@ -156,6 +157,7 @@ function AppFooter(props) {
               }
               return 0;
             }}
+            onDrag={handleTimeSliderDrag}
             onChange={handleTimeSliderChange}/>
           <VolumeSlider
             onChange={(e) => {
