@@ -634,6 +634,9 @@ class App extends React.Component {
     if (settings[persistedKey] != null) {
       updateSettings({ [persistedKey]: value });
     }
+    if (id === 'clearusersoundfonts' && settings['midi.soundfont']?.startsWith('user/')) {
+      this.handlePinParam('midi.soundfont');
+    }
   }
 
   handlePinParam(persistedKey, currentValue) {
@@ -793,9 +796,13 @@ class App extends React.Component {
         await ensureEmscFileWithData(this.chipCore, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, new Uint8Array(data), /*forceWrite=*/true);
         this.midiPlayer.updateSoundfontParamDefs();
         this.midiPlayer.setParameter('soundfont', sf2Path, /*isTransient=*/false);
-        // TODO: emit "paramDefsChanged" from player.
-        // See https://reactjs.org/docs/integrating-with-other-libraries.html#integrating-with-model-layers
-        this.forceUpdate();
+        this.props.userContext.updateSettings({ 'midi.soundfont': sf2Path });
+        if (this.sequencer?.getPlayer() === this.midiPlayer) {
+          this.setState({
+            paramDefs: this.midiPlayer.getParamDefs(),
+            paramValues: this.midiPlayer.getParamValues(),
+          });
+        }
         return 0;
       } else if (FORMATS.includes(ext)) {
         // Handle dropped song file
