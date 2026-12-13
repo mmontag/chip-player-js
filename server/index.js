@@ -191,6 +191,11 @@ const cache15Min = (req, res, next) => {
   next();
 };
 
+const noCache = (req, res, next) => {
+  res.header('Cache-Control', 'no-cache');
+  next();
+};
+
 const fixSidMimeType = (req, res, next) => {
   if (req.path.endsWith('.sid')) res.type('audio/prs.sid');
   next();
@@ -754,7 +759,7 @@ const clientRoutes = [
   '/top',
   '/local'
 ];
-app.get(clientRoutes, cache1Hour, async (req, res) => {
+app.get(clientRoutes, noCache, async (req, res) => {
   // Temporary legacy SHA-256 -> MD5 song_id redirect (safe to remove after ~1 year)
   const play = req.query.play;
   if (typeof play === 'string' && /^[A-Za-z0-9_-]{3,8}$/.test(play) && !getSongByIdStmt.get(`${play}*`)) {
