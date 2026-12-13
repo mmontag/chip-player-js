@@ -1733,3 +1733,61 @@ test('MIDIPlayer ignores stale async SoundFont downloads and preserves active So
     globalThis.fetch = originalFetch;
   }
 });
+
+test('MIDIPlayer prevents suspended default SoundFont load from overwriting custom bank on cold load', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const existingFiles = new Set(['/soundfonts/gmgsx-plus.sf2', '/soundfonts/user/Chippy_Bank_GM.sf2']);
+  const loadedSoundfonts = [];
+  let resolveSuspend;
+
+  const baseCore = createMockMidiCore();
+  const core = {
+    ...baseCore,
+    FS: {
+      ...baseCore.FS,
+      mkdirTree() {},
+      readdir: () => ['Chippy_Bank_GM.sf2'],
+      analyzePath: (p) => ({ exists: p === '/soundfonts/user/' || existingFiles.has(p) }),
+    },
+    _tp_set_ch10_melodic() {},
+    ccall: (name, _ret, _types, args) => {
+      if (name === 'tp_load_soundfont') loadedSoundfonts.push(args[0]);
+      return 1;
+    },
+  };
+
+  const player = new MIDIPlayer(core, 44100, 256);
+  const audioCtx = {
+    state: 'running',
+    suspend() {
+      this.state = 'suspended';
+      return new Promise(resolve => { resolveSuspend = resolve; });
+    },
+    resume() {
+      this.state = 'running';
+      return Promise.resolve();
+    },
+  };
+  player.audioNode = { context: audioCtx };
+
+  // 1. handleFileSystemReady starts default bank load and pauses on audioCtx.suspend().
+  player.handleFileSystemReady();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof resolveSuspend, 'function');
+  assert.deepEqual(loadedSoundfonts, []);
+
+  // 2. Cold-link loadData loads Chippy_Bank_GM.sf2 while audioCtx is already suspended.
+  const midiBuf = buildFormat1Midi([[[0, 0x90, 60, 100], [480, 0x80, 60, 0]]]);
+  player.fetchCatalogMetadata = async () => ({
+    soundfont: 'http://localhost:8080/catalog/Mobile%20Ringtones/Nokia/3510/Chippy_Bank_GM.sf2',
+  });
+  await player.loadData(midiBuf, 'Mobile Ringtones/Nokia/3510/Track1.mid', {});
+  // loadData must have awaited Chippy_Bank_GM.sf2 before resolving and starting playback.
+  assert.deepEqual(loadedSoundfonts, ['/soundfonts/user/Chippy_Bank_GM.sf2']);
+  assert.equal(player.getParameter('soundfont'), 'user/Chippy_Bank_GM.sf2');
+
+  // 3. Stale suspend() from handleFileSystemReady resolves -> must NOT overwrite FluidLite.
+  resolveSuspend();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(loadedSoundfonts, ['/soundfonts/user/Chippy_Bank_GM.sf2']);
+});
