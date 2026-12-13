@@ -38,37 +38,46 @@ if (!REMOTE_SSH_HOST || !REMOTE_SERVER_DIR) {
   process.exit(1);
 }
 
-const purgeCloudflare = async ({ includeCatalog = false } = {}) => {
+const purgeCloudflare = async ({ purgeEverything = false, includeCatalog = false } = {}) => {
   const zoneId = process.env.CLOUDFLARE_ZONE_ID;
   const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 
   if (!zoneId || !apiToken) return;
 
-  // Purging only targeted URLs is safer and faster than "Purge Everything"
-  const files = [
-    'https://chiptune.app',
-    'https://chiptune.app/',
-    'https://chiptune.app/index.html',
-    'https://chiptune.app/browse',
-    'https://chiptune.app/favorites',
-    'https://chiptune.app/local',
-    'https://chiptune.app/robots.txt',
-    'https://chiptune.app/sitemap.xml',
-  ];
+  let body;
+  let label;
+  if (purgeEverything) {
+    body = { purge_everything: true };
+    label = 'everything';
+  } else {
+    const files = [
+      'https://chiptune.app',
+      'https://chiptune.app/',
+      'https://chiptune.app/index.html',
+      'https://chiptune.app/browse',
+      'https://chiptune.app/favorites',
+      'https://chiptune.app/local',
+      'https://chiptune.app/robots.txt',
+      'https://chiptune.app/sitemap.xml',
+    ];
 
-  if (includeCatalog) {
-    files.push(
-      'https://chiptune.app/api/browse?path=%2F',
-      'https://chiptune.app/api/browse?path=/',
-    );
+    if (includeCatalog) {
+      files.push(
+        'https://chiptune.app/api/browse?path=%2F',
+        'https://chiptune.app/api/browse?path=/',
+      );
+    }
+
+    body = { files };
+    label = `${files.length} files`;
   }
 
   if (process.env.DRY_RUN === 'true') {
-    console.log(`${chalk.yellow('[DRY RUN]')} Cloudflare purge (${files.length} files)`);
+    console.log(`${chalk.yellow('[DRY RUN]')} Cloudflare purge (${label})`);
     return;
   }
 
-  console.log(chalk.magenta(`Triggering Cloudflare Purge (${files.length} files)...`));
+  console.log(chalk.magenta(`Triggering Cloudflare Purge (${label})...`));
 
   const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
     method: 'POST',
@@ -76,7 +85,7 @@ const purgeCloudflare = async ({ includeCatalog = false } = {}) => {
       'Authorization': `Bearer ${apiToken}`,
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ files })
+    body: JSON.stringify(body)
   });
 
   if (res.ok) {
@@ -280,7 +289,10 @@ async function run() {
 
     reloadServer();
 
-    await purgeCloudflare({ includeCatalog: selectedKeys.includes('catalog') });
+    await purgeCloudflare({
+      purgeEverything: selectedKeys.includes('client'),
+      includeCatalog: selectedKeys.includes('catalog'),
+    });
 
     const status = process.env.DRY_RUN === 'true' ? 'simulation' : 'process';
     console.log(chalk.green(`\nDeployment ${status} finished.`));
