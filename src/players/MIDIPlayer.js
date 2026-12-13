@@ -230,11 +230,12 @@ export default class MIDIPlayer extends Player {
     this.predictedFluidGain = 1.0;
     this.fluidAutoGain = 1.0;
     this.soundfontLoadSeq = 0;
+    this.soundfontLoadPromise = Promise.resolve();
   }
 
   handleFileSystemReady() {
     const soundfontParam = this.paramDefs.find(paramDef => paramDef.id === 'soundfont');
-    if (!this.getParameter('soundfont')) {
+    if (!this.getParameter('soundfont') && !this.pendingLoad) {
       this.setParameter(soundfontParam.id, soundfontParam.defaultValue);
     }
     this.updateSoundfontParamDefs();
@@ -503,6 +504,10 @@ export default class MIDIPlayer extends Player {
     }
 
     this.resolveParamValues(persistedSettings, transientParams);
+    if (this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
+      await this.soundfontLoadPromise;
+      if (loadSignal.aborted) return;
+    }
 
     const midiFile = new MIDIFile(data);
     // Disabled: 1x per-track CC 102/103 loop unrolling is handled inside MIDIFile.getEvents()
@@ -845,9 +850,9 @@ export default class MIDIPlayer extends Player {
       case 'soundfont': {
         const url = `${SOUNDFONT_URL_PATH}/${value}`;
         const seq = ++this.soundfontLoadSeq;
-        ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${value}`, url)
+        this.soundfontLoadPromise = ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${value}`, url)
           .then(filename => {
-            if (seq === this.soundfontLoadSeq) this._loadSoundfont(filename);
+            if (seq === this.soundfontLoadSeq) return this._loadSoundfont(filename, seq);
           });
         break;
       }
@@ -893,9 +898,10 @@ export default class MIDIPlayer extends Player {
     }
   }
 
-  _loadSoundfont(filename) {
-    console.log('Loading soundfont %s...', filename);
-    this.muteAudioDuringCall(this.audioNode, () => {
+  _loadSoundfont(filename, seq = this.soundfontLoadSeq) {
+    return this.muteAudioDuringCall(this.audioNode, () => {
+      if (seq !== this.soundfontLoadSeq) return;
+      console.log('Loading soundfont %s...', filename);
       const err = core.ccall('tp_load_soundfont', 'number', ['string'], [filename]);
       this.fluidAutoGain = this.predictedFluidGain;
       if (err !== -1) console.log('Loaded soundfont.');

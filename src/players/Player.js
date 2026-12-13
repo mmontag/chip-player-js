@@ -561,7 +561,7 @@ export default class Player extends EventEmitter {
 
   async muteAudioDuringCall(audioNode, fn) {
     // Workaround to eliminate stuttering.
-    if (audioNode.context.state === 'running') {
+    if (audioNode?.context?.state === 'running') {
       console.debug('Suspending audio context during expensive operation...');
       await audioNode.context.suspend();
       fn();

@@ -246,13 +246,16 @@ class App extends React.Component {
     await yieldToMain();
 
     // Populate all mounted IDBFS file systems from IndexedDB.
-    this.chipCore.FS.syncfs(true, (err) => {
-      if (err) {
-        console.log('Error populating FS from indexeddb.', err);
-      }
-      players.forEach(player => player.handleFileSystemReady());
-      this.updateLocalFiles();
-      this.setState({ loadingLocalFiles: false });
+    const fsReady = new Promise(resolve => {
+      this.chipCore.FS.syncfs(true, (err) => {
+        if (err) {
+          console.log('Error populating FS from indexeddb.', err);
+        }
+        players.forEach(player => player.handleFileSystemReady());
+        this.updateLocalFiles();
+        this.setState({ loadingLocalFiles: false });
+        resolve();
+      });
     });
 
     // TODO: Move to separate processUrlParams method.
@@ -274,7 +277,7 @@ class App extends React.Component {
       const search = qs ? `?${qs}` : '';
       // Navigate to song's containing folder. History comes from withRouter().
       const dirname = pathe.dirname(playPath);
-      this.fetchDirectory(dirname).then(() => {
+      Promise.all([this.fetchDirectory(dirname), fsReady]).then(() => {
         const browseHref = dirname.replaceAll('%', '%25').replaceAll('#', '%23');
         this.props.history.replace(`${pathJoin('/browse', browseHref)}${search}`);
         const dirContext = this.playContexts[dirname] || [];
