@@ -1791,3 +1791,59 @@ test('MIDIPlayer prevents suspended default SoundFont load from overwriting cust
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(loadedSoundfonts, ['/soundfonts/user/Chippy_Bank_GM.sf2']);
 });
+
+test('MIDIPlayer falls back to default SoundFont when a pinned user or remote SoundFont is missing', async () => {
+  const { default: MIDIPlayer } = await import('../src/players/MIDIPlayer');
+  const existingFiles = new Set(['/soundfonts/gmgsx-plus.sf2']);
+  const loadedSoundfonts = [];
+  const fetchedUrls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(url);
+    return new Response(null, { status: 404, statusText: 'Not Found' });
+  };
+
+  try {
+    const baseCore = createMockMidiCore();
+    const core = {
+      ...baseCore,
+      FS: {
+        ...baseCore.FS,
+        mkdirTree() {},
+        readdir: () => [],
+        analyzePath: (p) => ({ exists: existingFiles.has(p) }),
+      },
+      _tp_set_ch10_melodic() {},
+      ccall: (name, _ret, _types, args) => {
+        if (name === 'tp_load_soundfont') loadedSoundfonts.push(args[0]);
+        return 1;
+      },
+    };
+
+    const player = new MIDIPlayer(core, 44100, 256);
+    player.audioNode = { context: { state: 'suspended' } };
+    const defaultSf2 = player.getParamDefault('soundfont');
+    existingFiles.add(`/soundfonts/${defaultSf2}`);
+    player.fetchCatalogMetadata = async () => ({});
+
+    const midiBuf = buildFormat1Midi([[[0, 0x90, 60, 100], [480, 0x80, 60, 0]]]);
+
+    // 1. Missing pinned user/ soundfont falls back locally without issuing a 404 fetch
+    await player.loadData(midiBuf, 'MIDI/Track1.mid', { 'midi.soundfont': 'user/Watching-Birds.sf2' });
+    assert.deepEqual(fetchedUrls, []);
+    assert.deepEqual(loadedSoundfonts, [`/soundfonts/${defaultSf2}`]);
+    assert.equal(player.getParameter('soundfont'), defaultSf2);
+
+    // 2. Subsequent track with same stale pin skips reloading already-active default bank
+    await player.loadData(midiBuf, 'MIDI/Track2.mid', { 'midi.soundfont': 'user/Watching-Birds.sf2' });
+    assert.deepEqual(loadedSoundfonts, [`/soundfonts/${defaultSf2}`]);
+
+    // 3. Missing remote built-in soundfont (404) also falls back to default instead of rejecting loadData
+    await player.loadData(midiBuf, 'MIDI/Track3.mid', { 'midi.soundfont': 'nonexistent-remote.sf2' });
+    assert.equal(fetchedUrls.length, 1);
+    assert.equal(player.getParameter('soundfont'), defaultSf2);
+    assert.equal(loadedSoundfonts[loadedSoundfonts.length - 1], `/soundfonts/${defaultSf2}`);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
