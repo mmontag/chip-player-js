@@ -848,11 +848,23 @@ export default class MIDIPlayer extends Player {
         }
         break;
       case 'soundfont': {
+        const defaultSf = this.getParamDefault('soundfont');
+        if (value?.startsWith('user/') && !core.FS.analyzePath(`${SOUNDFONT_MOUNTPOINT}/${value}`).exists) {
+          console.warn('User soundfont "%s" not found locally; falling back to %s.', value, defaultSf);
+          value = defaultSf;
+          if (this.getParameter('soundfont') === value) break;
+        }
         const url = `${SOUNDFONT_URL_PATH}/${value}`;
         const seq = ++this.soundfontLoadSeq;
         this.soundfontLoadPromise = ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${value}`, url)
           .then(filename => {
             if (seq === this.soundfontLoadSeq) return this._loadSoundfont(filename, seq);
+          })
+          .catch(err => {
+            if (seq !== this.soundfontLoadSeq || value === defaultSf) throw err;
+            console.warn('Failed to load soundfont "%s" (%s); falling back to %s.', value, err.message, defaultSf);
+            this.setParameter('soundfont', defaultSf, isTransient);
+            return this.soundfontLoadPromise;
           });
         break;
       }
