@@ -237,7 +237,7 @@ autoreconf -vfi                               # optional
 make distclean || true                        # optional
 source ~/src/emsdk/emsdk_env.sh               # load the emscripten environment variables
 # this might take a while:
-emconfigure ./configure --host=wasm32-unknown-emscripten --disable-shared --enable-static --disable-debug --without-exsid --without-gcrypt --with-simd=sse4 XA=$(which xa) OD=$(which od) CXXFLAGS="-Oz -flto -msimd128"   LDFLAGS="-Oz -flto -msimd128" 
+emconfigure ./configure --host=wasm32-unknown-emscripten --disable-shared --enable-static --disable-debug --without-exsid --without-gcrypt --with-simd=none XA=$(which xa) OD=$(which od) CXXFLAGS="-Oz -flto -fno-strict-aliasing -fwrapv" LDFLAGS="-Oz -flto"
 emcmake make
 ```
 
