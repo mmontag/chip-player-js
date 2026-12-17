@@ -40,7 +40,7 @@ const ROMAN_NUMERAL_REGEX = /\b([IVXLC]+|[ivxlc]+)([-.,) ]|$)/;
 const FRONT_ART_REGEX = /(front|cover)/i;
 const IMAGE_EXT_REGEX = /\.(gif|png|jpg|jpeg|webp)$/i;
 const TEXT_EXT_REGEX = /\.(text|txt|doc)$/i;
-const SF2_REGEX = /SF2=(.+?)\.sf2/;
+const SF2_REGEX = /SF2=([^\x00-\x1F]+?\.sf2)/i;
 
 const NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -432,6 +432,59 @@ function findSpecificSidecar(entries, baseName, extensions) {
   return match ? match.name : null;
 }
 
+function resolveDirDefaultSoundfont(fullPath, relativePath, dirEntries) {
+  const sf2Entries = dirEntries
+    .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.sf2'))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (sf2Entries.length === 0) return null;
+
+  const midiEntries = dirEntries.filter(e => {
+    if (!e.isFile()) return false;
+    const ext = path.extname(e.name).toLowerCase();
+    return ext === '.mid' || ext === '.midi';
+  });
+  if (midiEntries.length === 0) return null;
+
+  // 1. Prefer explicit folder-name match (<parentDirName>.sf2) or default.sf2
+  const dirName = path.basename(fullPath).toLowerCase();
+  const explicitMatch =
+    sf2Entries.find(e => path.basename(e.name, path.extname(e.name)).toLowerCase() === dirName) ||
+    sf2Entries.find(e => e.name.toLowerCase() === 'default.sf2');
+  if (explicitMatch) {
+    return path.join(relativePath, explicitMatch.name);
+  }
+
+  // 2. Check if any .sf2 in this directory is claimed by a specific track
+  //    (matching a MIDI basename or explicitly referenced by an SF2= header tag).
+  const midiBaseNames = new Set(
+    midiEntries.map(e => path.basename(e.name, path.extname(e.name)).toLowerCase())
+  );
+  const referencedSf2s = new Set();
+  const headerBuf = Buffer.alloc(1024);
+  for (const midiEntry of midiEntries) {
+    const fd = fs.openSync(path.join(fullPath, midiEntry.name), 'r');
+    const bytesRead = fs.readSync(fd, headerBuf, 0, 1024, 0);
+    fs.closeSync(fd);
+    const header = headerBuf.subarray(0, bytesRead).toString('utf8');
+    const match = header.match(SF2_REGEX);
+    if (match && match[1]) {
+      referencedSf2s.add(match[1].toLowerCase());
+    }
+  }
+
+  const hasClaimedSf2 = sf2Entries.some(e => {
+    const lowerName = e.name.toLowerCase();
+    const lowerBase = path.basename(e.name, path.extname(e.name)).toLowerCase();
+    return midiBaseNames.has(lowerBase) || referencedSf2s.has(lowerName);
+  });
+
+  // If the folder contains track-specific SoundFonts (and no explicit folder default),
+  // do not apply an unrelated .sf2 to untagged MIDIs.
+  if (hasClaimedSf2) return null;
+
+  return path.join(relativePath, sf2Entries[0].name);
+}
+
 function escapeRegExp(string) {
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -566,12 +619,13 @@ async function processDirectory(fullPath, relativePath, parentId = null, parentS
 
   // Process files in transaction
   if (files.length > 0) {
+    const dirDefaultSoundfont = resolveDirDefaultSoundfont(fullPath, relativePath, entries);
     const runFileTx = db.transaction(() => {
       let localCount = 0;
       let localSize = 0;
       for (const child of files) {
         if (limit > 0 && processed >= limit) break;
-        const fileSize = processFile(child, currentDirId, entries, currentImagePath, currentTextIds);
+        const fileSize = processFile(child, currentDirId, entries, currentImagePath, currentTextIds, dirDefaultSoundfont);
         localCount++;
         localSize += fileSize;
       }
@@ -626,7 +680,7 @@ async function processDirectory(fullPath, relativePath, parentId = null, parentS
   return { count: recursiveCount, size: recursiveSize };
 }
 
-function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
+function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds, dirDefaultSoundfont) {
   const { fullPath, relativePath, name, ext, sortOrder } = child;
   
   const stat = fs.statSync(fullPath);
@@ -692,16 +746,19 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
   // 3. Soundfont (MIDI only)
   let soundfont = null;
   if (extension === 'mid' || extension === 'midi') {
-    const header = buffer.subarray(0, 1024).toString('utf8'); 
+    const header = buffer.subarray(0, 1024).toString('utf8');
     const match = header.match(SF2_REGEX);
-    
+
     if (match && match[1]) {
-      const sfName = match[1] + '.sf2';
-      if (dirEntries.find(e => e.name === sfName)) {
-        soundfont = path.join(path.dirname(relativePath), sfName);
+      const sfNameLower = match[1].toLowerCase();
+      const sfEntry = dirEntries.find(e => e.isFile() && e.name.toLowerCase() === sfNameLower);
+      if (sfEntry) {
+        soundfont = path.join(path.dirname(relativePath), sfEntry.name);
+      } else if (options.verbose) {
+        console.warn(chalk.yellow(`[WARN] ${relativePath}: SF2 tag "${match[1]}" not found in directory`));
       }
     }
-    
+
     if (!soundfont) {
       const sfName = findSpecificSidecar(dirEntries, baseName, ['sf2']);
       if (sfName) {
@@ -709,16 +766,14 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
       }
     }
 
-    if (!soundfont) {
-      const anySf2 = dirEntries.find(e => e.name.toLowerCase().endsWith('.sf2'));
-      if (anySf2) {
-        soundfont = path.join(path.dirname(relativePath), anySf2.name);
-      }
+    if (!soundfont && dirDefaultSoundfont) {
+      soundfont = dirDefaultSoundfont;
     }
   }
 
   if (options.verbose) {
-    console.log(chalk.green(`[ADD] ${relativePath}`));
+    const sfLabel = soundfont ? chalk.cyan(` [SF2: ${path.basename(soundfont)}]`) : '';
+    console.log(chalk.green(`[ADD] ${relativePath}`) + sfLabel);
   }
 
   if (!options.dryrun) {
