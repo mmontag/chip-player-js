@@ -38,7 +38,7 @@ const VALID_EXTENSIONS = new Set(FORMATS.map(f => '.'+f));
 const ROMAN_NUMERAL_NINE_REGEX = /\bix\b/i;
 const ROMAN_NUMERAL_REGEX = /\b([IVXLC]+|[ivxlc]+)([-.,) ]|$)/;
 const FRONT_ART_REGEX = /(front|cover)/i;
-const IMAGE_EXT_REGEX = /\.(gif|png|jpg|jpeg)$/i;
+const IMAGE_EXT_REGEX = /\.(gif|png|jpg|jpeg|webp)$/i;
 const TEXT_EXT_REGEX = /\.(text|txt|doc)$/i;
 const SF2_REGEX = /SF2=(.+?)\.sf2/;
 
@@ -668,7 +668,7 @@ function processFile(child, directoryId, dirEntries, dirImagePath, dirTextIds) {
   
   // 1. Image
   const baseName = path.basename(name, ext);
-  const specificImageName = findSpecificSidecar(dirEntries, baseName, ['png', 'jpg', 'jpeg', 'gif']);
+  const specificImageName = findSpecificSidecar(dirEntries, baseName, ['png', 'jpg', 'jpeg', 'gif', 'webp']);
   const finalImagePath = specificImageName ? path.join(path.dirname(relativePath), specificImageName) : dirImagePath;
   
   const finalImageId = !options.dryrun ? getImageId(finalImagePath) : null;

@@ -6,7 +6,7 @@ const { SOURCES, songIdFromMd5 } = require('../server/sources');
 const { parseMetadata } = require('./metadata-parsers');
 
 const DEFAULT_VALID_EXTENSIONS = new Set(FORMATS.map((f) => f.toLowerCase()));
-const IMAGE_EXT_REGEX = /\.(png|jpg|jpeg|gif)$/i;
+const IMAGE_EXT_REGEX = /\.(png|jpg|jpeg|gif|webp)$/i;
 const FRONT_ART_REGEX = /(front|cover|folder|box)/i;
 const TEXT_EXT_REGEX = /\.(txt|text|doc|nfo)$/i;
 
@@ -200,7 +200,7 @@ function loadLocalOverlay(rootName, overlayDir, options = {}) {
       const baseName = path.basename(entry.name, extWithDot);
       const meta = parseMetadata(buffer, ext, catalogPath);
 
-      const specificImgName = findSpecificSidecar(entries, baseName, ['png', 'jpg', 'jpeg', 'gif']);
+      const specificImgName = findSpecificSidecar(entries, baseName, ['png', 'jpg', 'jpeg', 'gif', 'webp']);
       const specificImagePath = specificImgName ? `${catalogDirPath}/${specificImgName}` : null;
       const specificTxtName = findSpecificSidecar(entries, baseName, ['txt', 'text', 'doc', 'nfo']);
       const specificTextContent = specificTxtName
