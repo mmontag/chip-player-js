@@ -1,5 +1,6 @@
 import Player from "./Player.js";
 import autoBind from 'auto-bind';
+import pathe from 'pathe';
 
 const INT16_MAX = Math.pow(2, 16) - 1;
 const XMP_PLAYER_STATE = 8;
@@ -13,11 +14,14 @@ const fileExtensions = [
 ];
 
 // Defines copied from xmp.h
+const XMP_PLAYER_MIX = 1;
 const XMP_PLAYER_INTERP	= 2;
 const XMP_INTERP_NEAREST = 0;
 const XMP_INTERP_LINEAR	= 1;
 const XMP_INTERP_SPLINE	= 2;
 const XMP_INFO_TIME = 7;
+
+const DEFAULT_MOD_STEREO_WIDTH = 0.7;
 
 // noinspection PointlessArithmeticExpressionJS
 export default class XMPPlayer extends Player {
@@ -36,6 +40,16 @@ export default class XMPPlayer extends Player {
       }],
       defaultValue: XMP_INTERP_LINEAR,
     },
+    {
+      id: 'modStereoWidth',
+      label: 'Stereo (.mod)',
+      hint: 'Stereo separation for Amiga .mod files (0.00 = mono, 1.00 = full separation).',
+      type: 'number',
+      min: 0.0,
+      max: 1.0,
+      step: 0.01,
+      defaultValue: DEFAULT_MOD_STEREO_WIDTH,
+    },
   ];
 
   constructor(...args) {
@@ -52,6 +66,8 @@ export default class XMPPlayer extends Player {
     this._durationMs = 1000;
     this.buffer = this.core._malloc(this.bufferSize * 16); // i16
     this.infoTexts = [];
+    this.isMod = false;
+    this.params.modStereoWidth = DEFAULT_MOD_STEREO_WIDTH;
   }
 
   processAudioInner(channels) {
@@ -146,6 +162,7 @@ export default class XMPPlayer extends Player {
   async loadData(data, filename, persistedSettings) {
     let err;
     this.filepathMeta = Player.metadataFromFilepath(filename);
+    this.isMod = pathe.extname(filename).toLowerCase() === '.mod';
 
     const dataPtr = this.copyToHeap(data);
     err = this.core._xmp_load_module_from_memory(this.xmpCtx, dataPtr, data.length);
@@ -237,6 +254,8 @@ export default class XMPPlayer extends Player {
     switch (id) {
       case 'interpolation':
         return this.core._xmp_get_player(this.xmpCtx, XMP_PLAYER_INTERP);
+      case 'modStereoWidth':
+        return this.params.modStereoWidth;
       default:
         console.warn('Unknown parameter id:', id);
         return null;
@@ -248,6 +267,15 @@ export default class XMPPlayer extends Player {
       case 'interpolation':
         this.core._xmp_set_player(this.xmpCtx, XMP_PLAYER_INTERP, value);
         break;
+      case 'modStereoWidth': {
+        const parsed = parseFloat(value);
+        this.params.modStereoWidth = Number.isNaN(parsed)
+          ? DEFAULT_MOD_STEREO_WIDTH
+          : Math.max(0, Math.min(1, parsed));
+        const mix = this.isMod ? Math.round(this.params.modStereoWidth * 100) : 100;
+        if (this.xmpCtx) this.core._xmp_set_player(this.xmpCtx, XMP_PLAYER_MIX, mix);
+        break;
+      }
       default:
         console.warn('Unknown parameter id:', id);
     }
