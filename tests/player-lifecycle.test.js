@@ -7,6 +7,7 @@ import MDXPlayer from '../src/players/MDXPlayer';
 import N64Player from '../src/players/N64Player';
 import GSFPlayer from '../src/players/GSFPlayer';
 import VGMPlayer from '../src/players/VGMPlayer';
+import XMPPlayer from '../src/players/XMPPlayer';
 
 test('a new load and stopping invalidate previous player work', () => {
   const player = new Player({}, 44100);
@@ -1845,5 +1846,66 @@ test('MIDIPlayer falls back to default SoundFont when a pinned user or remote So
     assert.equal(loadedSoundfonts[loadedSoundfonts.length - 1], `/soundfonts/${defaultSf2}`);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('XMPPlayer applies modStereoWidth only to .mod files while keeping UI param state across formats', async () => {
+  const XMP_PLAYER_MIX = 1;
+  const playerParams = { [XMP_PLAYER_MIX]: 100, 2: 1 };
+  const core = {
+    HEAPU8: new Uint8Array(64),
+    _malloc: () => 0,
+    _free() {},
+    _xmp_create_context: () => 1,
+    _xmp_load_module_from_memory: () => 0,
+    _xmp_start_player: () => {
+      playerParams[XMP_PLAYER_MIX] = 100;
+      return 0;
+    },
+    _xmp_get_module_info() {},
+    _xmp_get_frame_info() {},
+    getValue: () => 0,
+    UTF8ToString: () => '',
+    _xmp_set_player: (_ctx, param, val) => {
+      playerParams[param] = val;
+      return 0;
+    },
+    _xmp_get_player: (_ctx, param) => playerParams[param],
+    _xmp_set_tempo_factor() {},
+    _xmp_channel_mute: () => 0,
+    _xmp_stop_module() {},
+  };
+
+  const player = new XMPPlayer(core, 44100, 256);
+  const data = new Uint8Array([1, 2, 3, 4]);
+
+  // 1. Default value (0.7) is applied to .mod files
+  await player.loadData(data, 'ModArchives/classic.mod', {});
+  assert.equal(player.getParameter('modStereoWidth'), 0.7);
+  assert.equal(playerParams[XMP_PLAYER_MIX], 70);
+
+  // 2. Live adjustment updates XMP_PLAYER_MIX on .mod files (including 0 = mono and 1 = full)
+  player.setParameter('modStereoWidth', 0);
+  assert.equal(player.getParameter('modStereoWidth'), 0);
+  assert.equal(playerParams[XMP_PLAYER_MIX], 0);
+
+  player.setParameter('modStereoWidth', 1);
+  assert.equal(player.getParameter('modStereoWidth'), 1);
+  assert.equal(playerParams[XMP_PLAYER_MIX], 100);
+
+  // 3. Pinned xmp.modStereoWidth applies to uppercase .MOD files too
+  await player.loadData(data, 'ModArchives/AMIGA.MOD', { 'xmp.modStereoWidth': 0.45 });
+  assert.equal(player.getParameter('modStereoWidth'), 0.45);
+  assert.equal(playerParams[XMP_PLAYER_MIX], 45);
+
+  // 4. Non-.mod formats keep XMP_PLAYER_MIX at 100 even when xmp.modStereoWidth is pinned or changed live
+  for (const filepath of ['ModArchives/track.xm', 'ModArchives/track.s3m', 'ModArchives/track.it']) {
+    await player.loadData(data, filepath, { 'xmp.modStereoWidth': 0.25 });
+    assert.equal(player.getParameter('modStereoWidth'), 0.25);
+    assert.equal(playerParams[XMP_PLAYER_MIX], 100);
+
+    player.setParameter('modStereoWidth', 0.1);
+    assert.equal(player.getParameter('modStereoWidth'), 0.1);
+    assert.equal(playerParams[XMP_PLAYER_MIX], 100);
   }
 });
