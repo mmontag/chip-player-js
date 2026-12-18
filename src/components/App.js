@@ -11,6 +11,8 @@ import Dropzone from 'react-dropzone';
 // import ChipCoreWasm from '../chip-core.wasm';    // found in chip-core.js by Webpack
 import {
   API_BASE,
+  DEFAULT_HEADPHONE_MIX,
+  DEFAULT_HEADPHONE_MODE,
   LOADING_DELAY_MS,
   MAX_VOICES,
   REPLACE_STATE_ON_SEEK,
@@ -56,6 +58,7 @@ import { UserContext } from './UserProvider';
 import { ToastContext } from './ToastProvider';
 import Announcements from './Announcements';
 import { getDomMetadataText } from '../metadata-inspector';
+import HeadphoneConvolver from '../effects/HeadphoneConvolver';
 
 const BASE_URL = process.env.PUBLIC_URL || document.location.origin;
 
@@ -98,9 +101,9 @@ class App extends React.Component {
 
 
     // Initialize audio graph
-    // ┌────────────┐      ┌────────────┐      ┌─────────────┐
-    // │ playerNode ├─────>│  gainNode  ├─────>│ destination │
-    // └────────────┘      └────────────┘      └─────────────┘
+    // ┌────────────┐      ┌────────────────────┐      ┌────────────┐      ┌─────────────┐
+    // │ playerNode ├─────>│ headphoneConvolver ├─────>│  gainNode  ├─────>│ destination │
+    // └────────────┘      └────────────────────┘      └────────────┘      └─────────────┘
 
     // Use 'playback' latency hint and a larger buffer on mobile to halve main-thread
     // ScriptProcessorNode callback frequency while preserving smooth audio playback.
@@ -128,8 +131,10 @@ class App extends React.Component {
     const gainNode = this.gainNode = audioCtx.createGain();
     gainNode.gain.value = 1;
     gainNode.connect(audioCtx.destination);
+    const headphoneConvolver = this.headphoneConvolver = new HeadphoneConvolver(audioCtx, BASE_URL);
+    headphoneConvolver.output.connect(gainNode);
     const playerNode = this.playerNode = audioCtx.createScriptProcessor(bufferSize, 0, 2);
-    playerNode.connect(gainNode);
+    playerNode.connect(headphoneConvolver.input);
 
     unlockAudioContext(audioCtx);
     console.log('Sample rate: %d hz. Base latency: %d. Buffer size: %d.',
@@ -138,11 +143,13 @@ class App extends React.Component {
     this.chipCorePromise = null;
     this.initChipCoreRaf = null;
     this.initChipCoreTimer = null;
+    this.headphoneLoadSeq = 0;
 
     this.state = {
       ...INITIAL_PLAYBACK_STATE,
       loading: true,
       loadingLocalFiles: true,
+      headphoneLoading: false,
       showInfo: false,
       metadataText: null,
       volume: 100,
@@ -155,6 +162,10 @@ class App extends React.Component {
   }
 
   componentDidMount() {
+    const initialMode = this.props.userContext?.settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+    const initialMix = this.props.userContext?.settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
+    this.applyHeadphoneSettings(initialMode, initialMix);
+
     // Schedule chip-core init right after first paint so the UI shell paints first.
     this.initChipCoreRaf = requestAnimationFrame(() => {
       this.initChipCoreRaf = null;
@@ -163,6 +174,34 @@ class App extends React.Component {
         this.ensureChipCore();
       }, 0);
     });
+  }
+
+  applyHeadphoneSettings(mode, mix) {
+    if (!this.headphoneConvolver) return;
+    this.headphoneConvolver.setMix(mix);
+
+    const loadSeq = ++this.headphoneLoadSeq;
+    const showLoading = !this.headphoneConvolver.isCached(mode);
+    if (showLoading) {
+      this.setState({ headphoneLoading: true });
+    }
+
+    this.headphoneConvolver.setModel(mode)
+      .then(() => {
+        if (loadSeq === this.headphoneLoadSeq && this.state.headphoneLoading) {
+          this.setState({ headphoneLoading: false });
+        }
+      })
+      .catch((e) => {
+        console.error('Error loading headphone BRIR model:', e);
+        if (loadSeq === this.headphoneLoadSeq) {
+          this.setState({ headphoneLoading: false });
+          this.props.toastContext.enqueueToast(
+            `Could not load headphone mode: ${e.message}`,
+            ToastLevels.ERROR
+          );
+        }
+      });
   }
 
   ensureChipCore() {
@@ -307,6 +346,7 @@ class App extends React.Component {
     clearTimeout(this.initChipCoreTimer);
     clearTimeout(this.loadingTimer);
     clearTimeout(this.playbackTimer);
+    this.headphoneConvolver?.dispose();
   }
 
   componentDidUpdate(prevProps) {
@@ -314,6 +354,16 @@ class App extends React.Component {
     const currSilence = this.props.userContext?.settings?.silenceDuration;
     if (prevSilence !== currSilence && this.players) {
       this.players.forEach(p => p.setSilenceDuration(currSilence ?? -1));
+    }
+
+    const prevHeadphoneMode = prevProps.userContext?.settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+    const currHeadphoneMode = this.props.userContext?.settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+    const prevHeadphoneMix = prevProps.userContext?.settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
+    const currHeadphoneMix = this.props.userContext?.settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
+    if (prevHeadphoneMode !== currHeadphoneMode) {
+      this.applyHeadphoneSettings(currHeadphoneMode, currHeadphoneMix);
+    } else if (prevHeadphoneMix !== currHeadphoneMix) {
+      this.headphoneConvolver?.setMix(currHeadphoneMix);
     }
 
     if (prevProps.location?.pathname !== this.props.location?.pathname && this.state.theaterMode) {
@@ -1012,6 +1062,7 @@ class App extends React.Component {
                     onPinParam={this.handlePinParam}
                     persistedSettings={settings}
                     sequencer={this.sequencer}
+                    headphoneLoading={this.state.headphoneLoading}
                   />
                 </div>
                 }
