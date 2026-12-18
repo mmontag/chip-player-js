@@ -102,9 +102,25 @@ const SOUNDFONTS = [
   },
 ];
 
+const DEFAULT_HEADPHONE_MODE = 'none';
+const DEFAULT_HEADPHONE_MIX = 1;
+const BRIR_MODELS = [
+  { value: 'none', label: 'None', file: null, directDelaySec: 0 },
+  { value: 'control-room', label: 'Control Room (WDR)', file: 'control-room.wav', directDelaySec: 0.00146 },
+  { value: 'listening-room', label: 'Listening Room (Salford)', file: 'listening-room.wav', directDelaySec: 0.00114 },
+  { value: 'living-room', label: 'Living Room (Calypso)', file: 'living-room.wav', directDelaySec: 0.00157 },
+  { value: 'ash-reference', label: 'ASH Reference Room', file: 'ash-reference.wav', directDelaySec: 0.0013 },
+  { value: 'mixing-studio', label: 'Mixing Studio (Studio C)', file: 'mixing-studio.wav', directDelaySec: 0.00119 },
+  { value: 'broadcast-studio', label: 'Broadcast Studio (WDR)', file: 'broadcast-studio.wav', directDelaySec: 0.00149 },
+  { value: 'auditorium', label: 'Auditorium (TU Berlin)', file: 'auditorium.wav', directDelaySec: 0.00159 },
+];
+
 // needs to be a CommonJS module - used in node.js server
 module.exports = {
   API_BASE,
+  BRIR_MODELS,
+  DEFAULT_HEADPHONE_MIX,
+  DEFAULT_HEADPHONE_MODE,
   FORMATS,
   LOADING_DELAY_MS,
   MAX_SAMPLE_RATE,

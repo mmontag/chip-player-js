@@ -3,7 +3,7 @@ import debounce from 'lodash/debounce';
 import { getAuth, onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider } from 'firebase/auth';
 import { initializeApp as firebaseInitializeApp } from 'firebase/app';
 import firebaseConfig from '../config/firebaseConfig';
-import { API_BASE } from '../config';
+import { API_BASE, DEFAULT_HEADPHONE_MIX, DEFAULT_HEADPHONE_MODE } from '../config';
 import { getWithAuth, postWithAuth } from '../util';
 import { logAddFavorite } from '../analytics';
 
@@ -27,6 +27,8 @@ const DEFAULT_SETTINGS = {
   showVisualizer: false,
   theme: 'msdos',
   silenceDuration: -1,
+  headphoneMode: DEFAULT_HEADPHONE_MODE,
+  headphoneMix: DEFAULT_HEADPHONE_MIX,
 };
 
 const UserProvider = ({ children }) => {
@@ -48,7 +50,7 @@ const UserProvider = ({ children }) => {
     // Restore settings from localStorage.
     try {
       const settings = window.localStorage.getItem('settings');
-      return settings ? JSON.parse(settings) : DEFAULT_SETTINGS;
+      return settings ? { ...DEFAULT_SETTINGS, ...JSON.parse(settings) } : DEFAULT_SETTINGS;
     } catch (e) {
       console.error('Could not load settings from localStorage', e);
       return DEFAULT_SETTINGS;

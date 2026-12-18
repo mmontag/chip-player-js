@@ -113,6 +113,7 @@ if (isDev) {
       return (
         pathname.endsWith('.mp3') ||
         pathname.endsWith('.wasm') ||
+        pathname.startsWith('/brir/') ||
         pathname.startsWith('/static') ||
         pathname.startsWith('/ws') ||
         pathname.startsWith('/sockjs-node') ||
@@ -121,7 +122,7 @@ if (isDev) {
     },
     on: {
       proxyRes: (proxyRes, req) => {
-        if (req.url.match(/\.(ttf|woff|woff2|eot|mp3)$/)) {
+        if (req.url.match(/\.(ttf|woff|woff2|eot|mp3|wav)$/)) {
           proxyRes.headers['cache-control'] = 'public, max-age=31536000, immutable';
         }
       },
